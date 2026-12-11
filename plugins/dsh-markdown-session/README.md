@@ -6,10 +6,12 @@ DSH Web GUI 的会话 Markdown 渲染插件（客户端增强，单包双半边�
 - **助手消息（接收侧）**：不接管 React 渲染树，保留原生 GFM / 表格 / KaTeX / Shiki；用 DOM 后处理把「显示为字面文本的白名单 HTML」替换成清洗后的真实元素（`<details>`、`<kbd>`、`<table>`…）。
 - **XSS 防护**：所有消息内容视为不可信。DOMPurify 强白名单（标签 + 属性 + URI 正则 + `afterSanitizeAttributes` 钩子），没有 sanitizer 时失败关闭。
 - **聊天气泡**：用户右对齐（沿用上游 `.userRow` 结构）、助手左对齐；气泡锚在消息根，**流式与历史中间 step 同样有气泡**（不依赖 settled 才有的属性）；浅/深色都使用 DSH 主题变量。
+- **输入框 Write / Preview**：composer 工具栏右侧一个 GitHub 评论框同款的分段控件；Preview 用**与消息渲染完全相同的管线**（marked GFM → DOMPurify 强白名单）把当前草稿渲染成只读预览，两个模式共用同一份草稿（切换往返逐字符不丢、不触发发送、不改草稿）。
 - **可逆卸载**：禁用插件后移除样式、根属性、MutationObserver，并把已替换的 HTML 还原成字面文本。
 
 ![浅色](https://raw.githubusercontent.com/zangxx66/dsh-markdown-session/master/plugins/dsh-markdown-session/test/artifacts/bubbles-light.png)
 ![深色](https://raw.githubusercontent.com/zangxx66/dsh-markdown-session/master/plugins/dsh-markdown-session/test/artifacts/bubbles-dark.png)
+![输入框 Preview（浅色）](https://raw.githubusercontent.com/zangxx66/dsh-markdown-session/master/plugins/dsh-markdown-session/test/artifacts/composer-preview-light.png)
 
 > 截图来自 `test/fixtures/visual.html` 的**视觉 fixture**：真浏览器渲染，但主题变量是 DSH `ui-theme` 的近似值，用于展示布局与可读性，不是真机像素级截图。截图不随 npm 包发布（`files` 已排除 `test/`），此处走仓库 raw 链接。
 
@@ -78,6 +80,18 @@ marked.parse(text, { gfm: true })  →  DOMPurify.sanitize(html, 白名单)  →
 - URI：`ALLOWED_URI_REGEXP` 仅 http(s)/mailto/相对/锚点；`afterSanitizeAttributes` 再校验 `href`、`src`（图片限 http(s)/`data:image` 位图 base64），并给链接补 `rel="noopener noreferrer"`。
 - `ALLOW_DATA_ATTR`/`ALLOW_ARIA_ATTR` 关闭；无 sanitizer（或 marked 缺失）时回退为转义纯文本，绝不直出原文。
 
+### 输入框 Write / Preview
+
+GitHub 评论框同款的两段式编辑体验，落在 composer 上：
+
+- **两个槽入口，完全不接管编辑器**：切换控件注册进 `conversation.input.right`（`id=markdown-write-preview`，`order=997`），预览面板注册进 `conversation.input.overlay`（`id=markdown-preview`）。编辑器是 Lexical 0.49 的 `contenteditable`，本插件**不碰它的 DOM / 属性 / 样式**，不 `display:none`，不用 `setDraft('')` 回填，也不拦 Enter——草稿只读，键盘/发送逻辑仍归上游。
+- **草稿一份，渲染一致**：两个模式都读 slot 标准 props `useInput(s => s.draft)`；Preview 只是把同一份 Markdown 过一遍 `renderUserMarkdown`（marked GFM → DOMPurify 强白名单），所以标题/列表/表格/代码块/链接与 `<details>`、`<kbd>` 等白名单 HTML 的表现与消息侧逐条一致。切换往返**逐字符不丢**，也不触发发送。
+- **几何靠测量，不压发送按钮**：面板的 `top/height` 由「composer 卡片 → `[data-input-scroll]` 编辑器盒子」的 `getBoundingClientRect` 算出来写成内联样式，因此它只盖住编辑器区域，底部工具行（含发送按钮）始终可点；`ResizeObserver` + `window.resize` 跟随编辑器尺寸变化，卸载时逐一摘掉。
+- **焦点处理走正规通道**：进入 Preview 时若 `document.activeElement` 在 `[data-composer-input]` 内则 `blur()`；回到 Write 时用 `input.for(actx).focus()`（上游 `SessionInput.focus`）把光标还给 Lexical，它会恢复上次的 selection。
+- **状态按 `sessionId` 键控**：主会话与侧聊同时挂载时互不影响；store 表有上限（64）并做 LRU 淘汰。当前模式高亮由 `useSyncExternalStore` 驱动（`aria-pressed`），不存在「界面状态与内部状态不一致」的窗口。
+- **门禁与降级**：`useAccess('session/prompt')` 为假或会话 `removed` 时整个入口不渲染；`phase !== 'plain'`（提交中）时两个入口禁用；找不到 `[data-composer-card]` / 编辑器盒子测不到尺寸时**零 DOM 静默关闭**，每个失败原因只 `warn` 一次。
+- **预览里的链接**不就地导航（否则会把 GUI 换走），而是 `window.open(href, '_blank', 'noopener,noreferrer')`。
+
 ## 开发与验证
 
 ```bash
@@ -87,7 +101,16 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 
 - `test/unit.test.mjs`：GFM 结构、管线顺序、白名单配置、URL 策略、apply/dispose、组件输出、bundle 形态。
 - `test/browser.test.mjs`：无头 Chrome（`DSH_CHROME_PATH` 可覆盖路径；找不到时跳过）加载 `test/fixtures/harness.html`，验证 32 条 XSS payload 零执行、**跨文本节点混合 HTML（details+summary+kbd+md 加粗）**替换与逐字还原、**流式态/落定态两种气泡**、**折叠思考/空 body 不出可见气泡但几何恒定**、**可见 reasoning 已显形**、**布局稳定化（无内容→有正文时 padding/border 不变、高度增量仅来自内容）**、气泡对比度（WCAG ≥4.5）、宽表滚动、行容器布局不被注入、工具卡/按钮负向回归，并生成浅/深色视觉截图。
+- `test/composer-preview.test.mjs`：Write/Preview 的模式状态机（幂等/订阅/LRU/sessionId 键控）、几何测量与失败关闭、焦点动作、两个槽组件的渲染输出（默认 Write、当前模式高亮、空态不残留、门禁、静默降级）、`apply` 的槽注册与卸载可逆。用手写 Hook 运行时跑**真实组件函数**。
+- `test/preview-browser.test.mjs`：无头 Chrome 加载 `test/fixtures/preview.html`（复刻 composer 语义锚点，**跑真实 client.js**：真 marked / 真 DOMPurify / 真组件 / 真 CSS，唯一替身是 React），逐条断言切换、渲染、空态、往返、发送、XSS 与卸载，并校验 `test/artifacts/composer-preview-{light,dark,empty}.png`（截图是提交进仓库的证据，只在缺图或 `DSH_PREVIEW_SHOTS=1` 时重新生成，避免每次跑测试都改动被跟踪的二进制文件）。
 - `node scripts/build.mjs`：把 `vendor/marked.umd.cjs`、`vendor/purify.cjs.js` 与 `lib/markdown-session.cjs` 内联成 classic script `client.js`（浏览器官网只共享 11 个静态模块，loader 不解析 bare 包；只有 `react` 走宿主静态表）。
+
+### 需人工手测的步骤（真机）
+
+1. 在 DSH Web 会话输入框里切到 **Preview**：应看到草稿按消息渲染规则展示（GFM + `<details>`/`<kbd>`），底部发送按钮仍可点。
+2. 点 **Write** 回来：草稿逐字符一致、光标落在原位置、可以继续输入。
+3. Preview 状态下点发送：提交的仍是原始 Markdown（消息气泡里按 Markdown 渲染）。
+4. 禁用插件后刷新：工具栏里不再有 Write/Preview，输入框区域与原生完全一致。
 
 ### 已知限制
 
@@ -95,6 +118,7 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 - 极端情况下 React 重新渲染 settled 消息会覆盖后处理结果，下一个观察周期会重新处理。
 - 空内容 / 折叠思考 / 仅 tool-call 的 step 保留 26px 透明恒定几何（无可见气泡，但占位）；这是「布局不突变」的代价，用来换掉流式跟随失效。
 - 真机验收已完成（0.1.0）：用户侧 Markdown/HTML、助手侧跨节点 HTML、XSS 不弹窗、禁用可逆，以及「后台任务 + 多轮交错 + 长回复」下的流式跟随，均在真实 DSH Web GUI 上目视确认。
+- 输入框 Write / Preview 的真机目视验收**尚未完成**（当前 profile 的 `dsh-markdown-session` 仍软链到主工作区，工单分支代码未装进运行中的 GUI）。现有证据是 `test/fixtures/preview.html` 的无头 Chrome 全量用例 + 三张截图；请按「需人工手测的步骤」在真机过一遍。预览面板的 `position:absolute` 依赖上游 composer 卡片不裁剪浮层（该锚点本就是上游 popover 的宿主），若真机出现裁剪需改为 portal。
 
 ## 第三方
 

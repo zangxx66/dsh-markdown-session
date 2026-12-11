@@ -1,7 +1,7 @@
 /**
  * dsh-markdown-session — 浏览器半边（GENERATED FILE，勿手改）。
  * 由 scripts/build.mjs 生成：marked 16.4.2 (MIT) + DOMPurify 3.4.17 (Apache-2.0/MPL-2.0) 内联。
- * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=0889bb0f09e28da2。
+ * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=c74ce4d2424c9f04。
  * 许可证：见 vendor/marked.LICENSE.md、vendor/purify.LICENSE 与 README「第三方」小节。
  */
 window.__ModuleLoader__.load({
@@ -2686,6 +2686,47 @@ module.exports = purify_default;
     SVG: 1, MATH: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, TEMPLATE: 1, CANVAS: 1,
   }
 
+  /* ---- 输入框 Write / Preview（GitHub 评论框同款）---- */
+  /** 切换控件注册进 composer 工具栏右侧列表槽（order 997 避开 985/995/996/999 的既有占用）。 */
+  var TOGGLE_SLOT = 'conversation.input.right'
+  /** 预览面板注册进 composer 卡片内的浮层列表槽。 */
+  var PREVIEW_SLOT = 'conversation.input.overlay'
+  var TOGGLE_ID = 'markdown-write-preview'
+  var PREVIEW_ID = 'markdown-preview'
+  var TOGGLE_ORDER = 997
+  var PREVIEW_ORDER = 997
+  var MODE_WRITE = 'write'
+  var MODE_PREVIEW = 'preview'
+  /** 上游语义锚点（composer 卡片 / 编辑器滚动盒 / contenteditable 本身）。 */
+  var COMPOSER_CARD_SELECTOR = '[data-composer-card]'
+  var COMPOSER_BOX_SELECTOR = '[data-input-scroll]'
+  var COMPOSER_INPUT_SELECTOR = '[data-composer-input]'
+  /** 按 sessionId 保存模式的上限（主会话 / 侧聊 / 切换过的历史会话）。 */
+  var MODE_STORE_LIMIT = 64
+  /** 可见文案：Write / Preview 两个词在两种语言下都保持 GitHub 原文，其余提示本地化。 */
+  var PREVIEW_COPY = {
+    zh: {
+      write: 'Write',
+      preview: 'Preview',
+      group: '编辑模式',
+      hintWrite: '切回编写，草稿原文保持不变',
+      hintPreview: '预览渲染效果，不改变草稿、不触发发送',
+      empty: '还没有可预览的内容：先在 Write 里输入。',
+      region: '草稿预览',
+      table: 'Markdown 表格',
+    },
+    en: {
+      write: 'Write',
+      preview: 'Preview',
+      group: 'Editing mode',
+      hintWrite: 'Back to writing; the draft stays untouched',
+      hintPreview: 'Preview the rendered draft without changing it',
+      empty: 'Nothing to preview yet — write something in Write first.',
+      region: 'Draft preview',
+      table: 'Markdown table',
+    },
+  }
+
   /* ------------------------------------------------------------------ */
   /* 白名单与 URL 策略（纯函数）                                          */
   /* ------------------------------------------------------------------ */
@@ -2796,6 +2837,193 @@ module.exports = purify_default;
     return out
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Write / Preview 模式状态（纯函数：不碰 DOM、不碰编辑器）              */
+  /* ------------------------------------------------------------------ */
+
+  function normalizeMode(value) {
+    return value === MODE_PREVIEW ? MODE_PREVIEW : MODE_WRITE
+  }
+
+  /**
+   * 一个会话一份的编辑模式小 store。
+   * 快照是 `'write' | 'preview'` 字符串（稳定原始值，适合 useSyncExternalStore），
+   * 另外挂一个「本会话 composer 卡片」句柄供预览面板测量编辑器盒子。
+   * @returns {object} getSnapshot/subscribe/setMode/toggle/attachHost/getHost
+   */
+  function createModeStore() {
+    var mode = MODE_WRITE
+    var host = null
+    var listeners = []
+
+    function notify() {
+      var snapshot = listeners.slice()
+      for (var index = 0; index < snapshot.length; index++) {
+        try { snapshot[index]() } catch (error) { /* 单个订阅者失败不影响其它 */ }
+      }
+    }
+
+    function getSnapshot() { return mode }
+
+    function subscribe(listener) {
+      if (typeof listener !== 'function') return function () {}
+      listeners.push(listener)
+      var active = true
+      return function () {
+        if (!active) return
+        active = false
+        var index = listeners.indexOf(listener)
+        if (index >= 0) listeners.splice(index, 1)
+      }
+    }
+
+    /** @returns 归一化后的新模式（同模式为幂等，不通知） */
+    function setMode(next) {
+      var normalized = normalizeMode(next)
+      if (normalized === mode) return mode
+      mode = normalized
+      notify()
+      return mode
+    }
+
+    function toggle() {
+      return setMode(mode === MODE_PREVIEW ? MODE_WRITE : MODE_PREVIEW)
+    }
+
+    function attachHost(element) { host = element === undefined ? null : element; return host }
+    function getHost() { return host }
+
+    return {
+      getSnapshot: getSnapshot,
+      subscribe: subscribe,
+      setMode: setMode,
+      toggle: toggle,
+      attachHost: attachHost,
+      getHost: getHost,
+      get mode() { return mode },
+      get listenerCount() { return listeners.length },
+    }
+  }
+
+  /**
+   * 按 sessionId 键控的模式 store 表（主会话与侧聊并挂时互不影响）。
+   * 命中时把条目移到 Map 末尾（近似 LRU），超过上限淘汰最久未使用的一条。
+   */
+  function createModeRegistry() {
+    var entries = new Map()
+
+    function keyOf(sessionId) {
+      var key = sessionId === null || sessionId === undefined ? '' : String(sessionId)
+      return key === '' ? 'session:unknown' : key
+    }
+
+    function forSession(sessionId) {
+      var key = keyOf(sessionId)
+      var existing = entries.get(key)
+      if (existing !== undefined) {
+        entries.delete(key)
+        entries.set(key, existing)
+        return existing
+      }
+      var store = createModeStore()
+      entries.set(key, store)
+      while (entries.size > MODE_STORE_LIMIT) {
+        var oldest = entries.keys().next()
+        if (oldest.done === true) break
+        entries.delete(oldest.value)
+      }
+      return store
+    }
+
+    return {
+      for: forSession,
+      get size() { return entries.size },
+      clear: function () { entries.clear() },
+    }
+  }
+
+  /**
+   * 测量本 composer 的编辑器盒子（相对 composer 卡片左上角）。
+   * 只读：getBoundingClientRect + querySelector，不改任何上游节点。
+   * @param card - composer 卡片元素（我们的切换控件通过 closest 拿到）
+   * @returns {{ top: number, height: number, editor: Element } | null}
+   */
+  function measureComposerBox(card) {
+    try {
+      if (card === null || card === undefined) return null
+      if (typeof card.querySelector !== 'function' || typeof card.getBoundingClientRect !== 'function') return null
+      var editor = card.querySelector(COMPOSER_BOX_SELECTOR)
+      if (editor === null || editor === undefined) editor = card.querySelector(COMPOSER_INPUT_SELECTOR)
+      if (editor === null || editor === undefined) return null
+      if (typeof editor.getBoundingClientRect !== 'function') return null
+      var cardRect = card.getBoundingClientRect()
+      var editorRect = editor.getBoundingClientRect()
+      if (cardRect === null || cardRect === undefined) return null
+      if (editorRect === null || editorRect === undefined) return null
+      var top = Math.round(editorRect.top - cardRect.top)
+      var height = Math.round(editorRect.height)
+      if (!(height > 0) || !(top >= 0)) return null
+      return { top: top, height: height, editor: editor }
+    } catch (error) {
+      return null
+    }
+  }
+
+  /**
+   * 进入 Preview 时把焦点从 contenteditable 上撤下来（只 blur，不改编辑器任何属性）。
+   * @param activeElement - 通常是 document.activeElement
+   * @returns 是否真的 blur 了编辑器
+   */
+  function blurActiveComposerInput(activeElement) {
+    try {
+      if (activeElement === null || activeElement === undefined) return false
+      if (typeof activeElement.closest !== 'function') return false
+      if (activeElement.closest(COMPOSER_INPUT_SELECTOR) === null) return false
+      if (typeof activeElement.blur !== 'function') return false
+      activeElement.blur()
+      return true
+    } catch (error) {
+      return false
+    }
+  }
+
+  /**
+   * 编辑器盒子尺寸变化时回调（预览面板要一直贴着它）。
+   * @param editor - 被观察元素
+   * @param onChange - 变化回调
+   * @param ResizeObserverCtor - ResizeObserver 构造器（可缺省）
+   * @param targetWindow - 用于 resize 兜底监听的 window（可缺省）
+   * @returns 一次性 dispose 函数（逆序摘监听）
+   */
+  function observeComposerResize(editor, onChange, ResizeObserverCtor, targetWindow) {
+    var cleanups = []
+    if (typeof onChange !== 'function') return function () {}
+    var handler = function () {
+      try { onChange() } catch (error) { /* 测量失败保持上一次几何 */ }
+    }
+    if (typeof ResizeObserverCtor === 'function' && editor !== null && editor !== undefined && typeof editor === 'object') {
+      try {
+        var observer = new ResizeObserverCtor(handler)
+        observer.observe(editor)
+        cleanups.push(function () { try { observer.disconnect() } catch (error) { /* 已断开 */ } })
+      } catch (error) { /* 不支持时退回 resize 监听 */ }
+    }
+    if (targetWindow !== null && targetWindow !== undefined && typeof targetWindow.addEventListener === 'function') {
+      try {
+        targetWindow.addEventListener('resize', handler)
+        cleanups.push(function () {
+          try { targetWindow.removeEventListener('resize', handler) } catch (error) { /* 已移除 */ }
+        })
+      } catch (error) { /* 无 window 时忽略 */ }
+    }
+    return function () {
+      for (var index = cleanups.length - 1; index >= 0; index--) {
+        try { cleanups[index]() } catch (error) { /* 逐项尽力而为 */ }
+      }
+      cleanups = []
+    }
+  }
+
   var DICTIONARIES = {
     zh: { 'table.region': 'Markdown 表格', 'bubble.assistant': '助手消息' },
     en: { 'table.region': 'Markdown table', 'bubble.assistant': 'Assistant message' },
@@ -2818,10 +3046,25 @@ module.exports = purify_default;
     var markedModule = options.marked || (win !== null && win !== undefined && win.marked ? win.marked : null)
     var purifier = options.DOMPurify || null
     var MutationObserverCtor = options.MutationObserver || (win !== null && win !== undefined && win.MutationObserver ? win.MutationObserver : null)
+    var ResizeObserverCtor = options.ResizeObserver || (win !== null && win !== undefined && win.ResizeObserver ? win.ResizeObserver : (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null))
     var setTimer = options.setTimeout || (typeof setTimeout === 'function' ? setTimeout : null)
     var clearTimer = options.clearTimeout || (typeof clearTimeout === 'function' ? clearTimeout : null)
     var hookInstalled = false
     var renderCache = new Map()
+    /** 每个浏览器实例一份：按 sessionId 保存 Write/Preview 模式。 */
+    var modeRegistry = createModeRegistry()
+    /** 静默降级的 warn 去重表（一个失败原因只提示一次）。 */
+    var warnings = Object.create(null)
+
+    function warnOnce(key, message) {
+      if (warnings[key] === 1) return
+      warnings[key] = 1
+      try {
+        if (win !== null && win !== undefined && win.console && typeof win.console.warn === 'function') {
+          win.console.warn('[dsh-markdown-session] ' + message)
+        }
+      } catch (error) { /* 没有 console 也不抛 */ }
+    }
 
     var sanitizeConfig = Object.freeze({
       ALLOWED_TAGS: ALLOWED_TAGS.slice(),
@@ -3291,6 +3534,282 @@ module.exports = purify_default;
 
     var UserTextComponent = createUserTextComponent()
 
+    /* ------------------------------------------------------------------ */
+    /* 输入框 Write / Preview 组件                                          */
+    /* ------------------------------------------------------------------ */
+
+    /** 会话语言 → 可见文案。 */
+    function resolvePreviewCopy() {
+      var lang = 'en'
+      try {
+        var documentLang = doc !== null && doc !== undefined && doc.documentElement ? String(doc.documentElement.lang || '') : ''
+        if (documentLang.toLowerCase().indexOf('zh') === 0) lang = 'zh'
+      } catch (error) { /* 默认英文 */ }
+      return PREVIEW_COPY[lang]
+    }
+
+    /** uSES 快照选择器（只在会话槽上使用；缺失时整个入口降级为不渲染）。 */
+    function selectDraft(state) {
+      return state !== null && state !== undefined && typeof state.draft === 'string' ? state.draft : ''
+    }
+
+    function selectPhase(state) {
+      return state !== null && state !== undefined && typeof state.phase === 'string' ? state.phase : 'plain'
+    }
+
+    function selectRemoved(session) {
+      return session !== null && session !== undefined && session.removed === true
+    }
+
+    function useModeSnapshot(store) {
+      return React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+    }
+
+    /**
+     * 生成 Write/Preview 的两个槽组件。
+     *
+     * 组件只依赖 slot 标准 props（useInput/useAccess/useSession/sessionId），
+     * 因此不需要 inject 面，也不触碰上游编辑器的任何状态；
+     * 唯一的 DOM 副作用是两个动作：进入 Preview 时 blur 编辑器、
+     * 回到 Write 时走 `input.for(actx).focus()` 让 Lexical 恢复上次光标。
+     */
+    function createComposerPreview(ctx) {
+      if (React === null || React === undefined || typeof React.createElement !== 'function') return null
+      if (typeof React.useState !== 'function' || typeof React.useRef !== 'function') return null
+      if (typeof React.useSyncExternalStore !== 'function' || typeof React.useMemo !== 'function') return null
+      var useLayoutEffect = typeof React.useLayoutEffect === 'function' ? React.useLayoutEffect : React.useEffect
+      if (typeof useLayoutEffect !== 'function') return null
+
+      function standardPropsReady(props) {
+        if (props === null || props === undefined) return false
+        return typeof props.useInput === 'function'
+          && typeof props.useAccess === 'function'
+          && typeof props.useSession === 'function'
+      }
+
+      /** 走宿主正规通道把光标送回 composer（失败则保持现状，不自己 focus DOM）。 */
+      function focusComposer(sessionId) {
+        try {
+          var sessions = safeService(ctx, 'sessions')
+          if (sessions === null || sessions === undefined || typeof sessions.scope !== 'function') return false
+          var actx = sessions.scope(sessionId)
+          if (actx === null || actx === undefined || typeof actx.get !== 'function') return false
+          var conversation = actx.get('conversation')
+          if (conversation === null || conversation === undefined) return false
+          if (!conversation.input || typeof conversation.input.for !== 'function') return false
+          var input = conversation.input.for(actx)
+          if (input === null || input === undefined || typeof input.focus !== 'function') return false
+          input.focus()
+          return true
+        } catch (error) {
+          return false
+        }
+      }
+
+      function keepComposerFocus(event) {
+        try {
+          if (event !== null && event !== undefined && typeof event.preventDefault === 'function') event.preventDefault()
+        } catch (error) { /* 事件对象异常时忽略 */ }
+      }
+
+      /** 预览里的链接不就地导航（否则会把整个 GUI 换走），改为新窗口打开。 */
+      function handlePreviewClick(event) {
+        try {
+          var target = event !== null && event !== undefined ? event.target : null
+          if (target === null || target === undefined || typeof target.closest !== 'function') return
+          var anchor = target.closest('a[href]')
+          if (anchor === null || anchor === undefined) return
+          var href = anchor.getAttribute('href')
+          if (typeof href !== 'string' || href === '') return
+          if (typeof event.preventDefault === 'function') event.preventDefault()
+          if (win !== null && win !== undefined && typeof win.open === 'function') {
+            win.open(href, '_blank', 'noopener,noreferrer')
+          }
+        } catch (error) { /* 链接打不开时预览保持只读 */ }
+      }
+
+      function WritePreviewToggle(props) {
+        var sessionId = props.sessionId
+        var store = modeRegistry.for(sessionId)
+        var mode = useModeSnapshot(store)
+        var canPrompt = props.useAccess('session/prompt') !== false
+        var removed = props.useSession(selectRemoved)
+        var phase = props.useInput(selectPhase)
+        var hostState = React.useState('pending')
+        var host = hostState[0]
+        var setHost = hostState[1]
+        var hostRef = React.useRef(null)
+
+        // 能力探测：找不到 composer 卡片就把整个入口隐掉（零 DOM 残留），只留一条 warn。
+        useLayoutEffect(function () {
+          var node = hostRef.current
+          var card = node !== null && node !== undefined && typeof node.closest === 'function'
+            ? node.closest(COMPOSER_CARD_SELECTOR)
+            : null
+          if (card === null || card === undefined) {
+            setHost('missing')
+            warnOnce('composer-card', '找不到 composer 卡片（[data-composer-card]），Write/Preview 已静默关闭。')
+            return function () { store.attachHost(null) }
+          }
+          store.attachHost(card)
+          setHost('ready')
+          return function () { store.attachHost(null) }
+        }, [store, setHost])
+
+        // 'pending' 也要先渲染一次，否则 ref 永远拿不到节点、探测无法开始；
+        // 探测失败时在 layout effect 里置 'missing'，React 会在 paint 前把它撤掉。
+        if (host === 'missing') return null
+        if (!canPrompt || removed) return null
+
+        var copy = resolvePreviewCopy()
+        var locked = phase !== 'plain'
+
+        function selectMode(next) {
+          var current = store.getSnapshot()
+          if (next === current) {
+            if (next === MODE_WRITE) focusComposer(sessionId)
+            return
+          }
+          if (next === MODE_PREVIEW) {
+            blurActiveComposerInput(doc !== null && doc !== undefined ? doc.activeElement : null)
+            store.setMode(next)
+            return
+          }
+          store.setMode(next)
+          focusComposer(sessionId)
+        }
+
+        function renderTab(value, label, hint) {
+          var active = mode === value
+          return React.createElement('button', {
+            key: value,
+            type: 'button',
+            className: 'dsh-md-mode-tab',
+            'data-dsh-md-mode': value,
+            'aria-pressed': active ? 'true' : 'false',
+            'aria-label': hint,
+            title: hint,
+            disabled: locked,
+            onMouseDown: keepComposerFocus,
+            onClick: function () { selectMode(value) },
+          }, label)
+        }
+
+        return React.createElement('div', {
+          ref: hostRef,
+          className: 'dsh-md-mode-switch',
+          'data-dsh-md-mode-switch': '1',
+          role: 'group',
+          'aria-label': copy.group,
+        },
+        renderTab(MODE_WRITE, copy.write, copy.hintWrite),
+        renderTab(MODE_PREVIEW, copy.preview, copy.hintPreview))
+      }
+      WritePreviewToggle.displayName = 'MarkdownSessionWritePreviewToggle'
+
+      function PreviewPanel(props) {
+        var sessionId = props.sessionId
+        var store = modeRegistry.for(sessionId)
+        var mode = useModeSnapshot(store)
+        var canPrompt = props.useAccess('session/prompt') !== false
+        var removed = props.useSession(selectRemoved)
+        var draft = props.useInput(selectDraft)
+        var sizeState = React.useState(null)
+        var geometry = sizeState[0]
+        var setGeometry = sizeState[1]
+        var bodyRef = React.useRef(null)
+
+        // 只有 Preview 模式才真的跑渲染管线（Write 模式下 html 恒为空，不做无谓解析）。
+        var html = React.useMemo(function () {
+          return mode === MODE_PREVIEW ? renderUserMarkdown(draft) : ''
+        }, [mode, draft])
+
+        useLayoutEffect(function () {
+          if (mode !== MODE_PREVIEW) {
+            setGeometry(null)
+            return undefined
+          }
+          var box = measureComposerBox(store.getHost())
+          setGeometry(box)
+          if (box === null) {
+            warnOnce('composer-geometry', '测不到 composer 编辑器盒子，预览面板已静默关闭。')
+            return undefined
+          }
+          return observeComposerResize(box.editor, function () {
+            setGeometry(measureComposerBox(store.getHost()))
+          }, ResizeObserverCtor, win)
+        }, [mode, html, store])
+
+        // 宽表沿用消息侧的滚动容器包装（同一份语义与 aria 标签）。
+        useLayoutEffect(function () {
+          if (mode !== MODE_PREVIEW) return
+          decorateUserTables(bodyRef.current, { table: resolvePreviewCopy().table })
+        }, [mode, html])
+
+        if (!canPrompt || removed) return null
+        if (mode !== MODE_PREVIEW) return null
+        if (geometry === null || geometry === undefined) return null
+
+        var copy = resolvePreviewCopy()
+        var empty = draft.trim() === ''
+        return React.createElement('div', {
+          className: 'dsh-md-preview',
+          'data-dsh-md': 'preview',
+          'data-dsh-md-preview': '1',
+          role: 'region',
+          'aria-label': copy.region,
+          style: { top: geometry.top + 'px', height: geometry.height + 'px' },
+          onClick: handlePreviewClick,
+        }, empty
+          ? React.createElement('div', {
+            className: 'dsh-md-preview-empty',
+            'data-dsh-md-preview-empty': '1',
+          }, copy.empty)
+          : React.createElement('div', {
+            ref: bodyRef,
+            className: 'dsh-md-preview-body',
+            'data-dsh-md-preview-body': '1',
+            dangerouslySetInnerHTML: { __html: html },
+          }))
+      }
+      PreviewPanel.displayName = 'MarkdownSessionPreviewPanel'
+
+      /** 外层只管「标准 props 是否齐备」——不调用任何 Hook，因此可以提前返回。 */
+      function ToggleSeat(props) {
+        if (!standardPropsReady(props)) return null
+        return React.createElement(WritePreviewToggle, props)
+      }
+      ToggleSeat.displayName = 'MarkdownSessionWritePreviewToggleSeat'
+
+      function PanelSeat(props) {
+        if (!standardPropsReady(props)) return null
+        return React.createElement(PreviewPanel, props)
+      }
+      PanelSeat.displayName = 'MarkdownSessionPreviewPanelSeat'
+
+      return { toggle: ToggleSeat, panel: PanelSeat, focusComposer: focusComposer }
+    }
+
+    /**
+     * 往一个 composer 槽注册入口。槽未声明 / 注册失败 → 静默降级（不抛、只 warn 一次）。
+     * @returns 注册 disposer 或 null
+     */
+    function installComposerSlot(ctx, name, id, order, component) {
+      if (component === null || component === undefined) return null
+      if (ctx === null || ctx === undefined || !ctx.slots) return null
+      if (typeof ctx.slots.inject !== 'function' || typeof ctx.slots.register !== 'function') return null
+      try {
+        var disposer = ctx.slots.inject(name, function () {
+          return ctx.slots.register({ name: name, id: id, order: order }, component)
+        })
+        return typeof disposer === 'function' ? disposer : null
+      } catch (error) {
+        // 两个槽入口属于同一项能力：同一次失败只提示一条（去重键共用）。
+        warnOnce('composer-slot', '输入框扩展槽（' + name + '）注册失败，Write/Preview 已静默关闭。')
+        return null
+      }
+    }
+
     /* ---------------- 助手 DOM 后处理安装 ---------------- */
 
     function installAssistantProcessor() {
@@ -3420,6 +3939,13 @@ module.exports = purify_default;
       var processor = installAssistantProcessor()
       if (processor !== null) addDisposer(processor.dispose)
 
+      // 输入框 Write/Preview：两个槽入口（控件 + 浮层），关闭时浮层返回 null。
+      var composerPreview = createComposerPreview(ctx)
+      if (composerPreview !== null) {
+        addDisposer(installComposerSlot(ctx, TOGGLE_SLOT, TOGGLE_ID, TOGGLE_ORDER, composerPreview.toggle))
+        addDisposer(installComposerSlot(ctx, PREVIEW_SLOT, PREVIEW_ID, PREVIEW_ORDER, composerPreview.panel))
+      }
+
       if (typeof ctx.effect === 'function') {
         try {
           ctx.effect(function () { return dispose }, 'dsh-markdown-session: lifecycle')
@@ -3445,10 +3971,30 @@ module.exports = purify_default;
       TEXT_NODE_SLOT: TEXT_NODE_SLOT,
       ASSISTANT_ROOT_SELECTOR: ASSISTANT_ROOT_SELECTOR,
       SKIP_SELECTOR: SKIP_SELECTOR,
+      TOGGLE_SLOT: TOGGLE_SLOT,
+      PREVIEW_SLOT: PREVIEW_SLOT,
+      TOGGLE_ID: TOGGLE_ID,
+      PREVIEW_ID: PREVIEW_ID,
+      TOGGLE_ORDER: TOGGLE_ORDER,
+      PREVIEW_ORDER: PREVIEW_ORDER,
+      MODE_WRITE: MODE_WRITE,
+      MODE_PREVIEW: MODE_PREVIEW,
+      COMPOSER_CARD_SELECTOR: COMPOSER_CARD_SELECTOR,
+      COMPOSER_BOX_SELECTOR: COMPOSER_BOX_SELECTOR,
+      COMPOSER_INPUT_SELECTOR: COMPOSER_INPUT_SELECTOR,
+      PREVIEW_COPY: PREVIEW_COPY,
+      MODE_STORE_LIMIT: MODE_STORE_LIMIT,
       CSS: CSS,
       DICTIONARIES: DICTIONARIES,
       renderUserMarkdown: renderUserMarkdown,
       sanitizeHtml: sanitizeHtml,
+      createModeStore: createModeStore,
+      createModeRegistry: createModeRegistry,
+      measureComposerBox: measureComposerBox,
+      blurActiveComposerInput: blurActiveComposerInput,
+      observeComposerResize: observeComposerResize,
+      resolvePreviewCopy: resolvePreviewCopy,
+      modeRegistry: modeRegistry,
       createPatcher: createPatcher,
       collectTextSegments: collectTextSegments,
       isBalancedHtml: isBalancedHtml,
@@ -3505,12 +4051,12 @@ module.exports = purify_default;
     '.dsh-md-user-preview{display:inline;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}',
     '.dsh-md-table-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;margin:8px 0}',
     '.dsh-md-table-scroll:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}',
-    /* ---- 表格：边框 + 斑马纹（用户侧、内嵌 HTML） ---- */
-    'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[' + MARK_ATTR + ']) table{border-collapse:collapse;width:max-content;min-width:100%;margin:0}',
-    'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[' + MARK_ATTR + ']) :is(th,td){border:1px solid var(--dsw-alias-border-l2);padding:6px 10px;text-align:left;vertical-align:top;font:inherit}',
-    'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[' + MARK_ATTR + ']) th{background:var(--dsw-alias-interactive-bg-hover);font-weight:600}',
-    'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[' + MARK_ATTR + ']) tbody tr:nth-child(even){background:var(--dsw-alias-interactive-bg-hover)}',
-    'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[' + MARK_ATTR + ']) caption{caption-side:bottom;padding-top:4px;color:var(--dsw-alias-label-tertiary);font-size:.9em}',
+    /* ---- 表格：边框 + 斑马纹（用户侧、内嵌 HTML、输入框预览） ---- */
+    'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[' + MARK_ATTR + '],[data-dsh-md="preview"]) table{border-collapse:collapse;width:max-content;min-width:100%;margin:0}',
+    'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[' + MARK_ATTR + '],[data-dsh-md="preview"]) :is(th,td){border:1px solid var(--dsw-alias-border-l2);padding:6px 10px;text-align:left;vertical-align:top;font:inherit}',
+    'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[' + MARK_ATTR + '],[data-dsh-md="preview"]) th{background:var(--dsw-alias-interactive-bg-hover);font-weight:600}',
+    'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[' + MARK_ATTR + '],[data-dsh-md="preview"]) tbody tr:nth-child(even){background:var(--dsw-alias-interactive-bg-hover)}',
+    'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[' + MARK_ATTR + '],[data-dsh-md="preview"]) caption{caption-side:bottom;padding-top:4px;color:var(--dsw-alias-label-tertiary);font-size:.9em}',
     /* ---- 助手原生 Markdown 表格：气泡内也做边框 + 斑马纹（判据 9）。
        选择器不依赖 settled 标记：原生表格在流式期已是真实 <table>，若边框/内边距只在落定
        瞬间追加，落定那一刻行高会整表突增（多行表格可达上百 px），同样是「内容状态驱动的
@@ -3528,6 +4074,43 @@ module.exports = purify_default;
     'html[' + ROOT_ATTR + '="on"] mark[' + MARK_ATTR + ']{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 28%,transparent);color:inherit;border-radius:2px;padding:0 2px}',
     'html[' + ROOT_ATTR + '="on"] [' + MARK_ATTR + '] a{color:var(--dsw-alias-link)}',
     'html[' + ROOT_ATTR + '="on"] [' + MARK_ATTR + '] img{max-width:100%;height:auto}',
+    /* ---- 输入框 Write / Preview（增强型：只加控件与浮层，不接管编辑器） ----
+       两个槽入口：
+         ① conversation.input.right  → 分段控件（可见、默认 Write、当前模式高亮）
+         ② conversation.input.overlay → 预览浮层（关闭时组件返回 null，零 DOM）
+       浮层的几何（top/height）由测量本卡片的编辑器盒子后写成内联 style，
+       因此它只盖住编辑器、绝不盖住底部工具行（发送按钮始终可点）。
+       这里只给外观与兜底；--dsw-* 变量与消息侧共用，浅/深色自动适配。 ---- */
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch]{display:inline-flex;align-items:center;gap:2px;box-sizing:border-box;height:24px;padding:2px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);flex:0 0 auto}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]{box-sizing:border-box;height:20px;min-width:0;padding:0 8px;border:0;border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:20px;white-space:nowrap;cursor:pointer;appearance:none}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]:hover:not([aria-pressed="true"]):not(:disabled){color:var(--dsw-alias-label-primary)}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode][aria-pressed="true"]{background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-primary);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]:disabled{opacity:.5;cursor:default}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview]{position:absolute;left:0;right:0;z-index:2;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;padding:2px 14px 6px;white-space:normal;overflow-wrap:anywhere;background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px))}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] > :first-child{margin-top:0}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] > :last-child{margin-bottom:0}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] p{margin:6px 0}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] :is(h1,h2,h3,h4,h5,h6){margin:12px 0 6px;line-height:1.35;font-weight:600}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] h1{font-size:1.3em}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] h2{font-size:1.18em}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] h3{font-size:1.08em}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] :is(h4,h5,h6){font-size:1em}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] :is(ul,ol){margin:6px 0;padding-left:20px}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] li{margin:2px 0}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] li>p{margin:2px 0}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] a{color:var(--dsw-alias-link);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] hr{border:none;border-top:.5px solid var(--dsw-alias-border-l2);margin:12px 0}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] blockquote{margin:8px 0;padding-left:10px;border-left:2px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] img{max-width:100%;height:auto;border-radius:var(--dsw-radius-sm,4px)}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] :not(pre)>code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);background:var(--dsw-alias-markdown-inline-code);border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm,4px);padding:0 5px;font-size:.875em}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] pre{margin:8px 0;padding:10px 12px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-markdown-code-block);overflow-x:auto;max-width:100%}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] pre code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:.875em;background:none;border:none;padding:0;white-space:pre}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] details{border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md,8px);padding:2px 10px;margin:8px 0}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] summary{cursor:pointer;font-weight:600}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] kbd{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);border:.5px solid var(--dsw-alias-border-l2);border-bottom-width:2px;border-radius:var(--dsw-radius-sm,4px);padding:0 4px;font-size:.875em;background:var(--dsw-alias-markdown-inline-code)}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] mark{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 28%,transparent);color:inherit;border-radius:2px;padding:0 2px}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-empty]{color:var(--dsw-alias-label-tertiary);font-style:italic}',
     /* ---- 助手气泡：消息级外壳，锚在 AssistantMarkdown 根 div。
        ChatNodeSeat 行 div（[data-chat-flow-kind]）→ slot 锚 [data-slot="conversation.chat.node"]
        （display:contents）→ AssistantNodeView/AssistantMarkdown 唯一根 div。
