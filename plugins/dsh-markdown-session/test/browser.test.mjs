@@ -106,11 +106,14 @@ test('浏览器 E2E：XSS 零执行 / GFM 渲染 / 助手 HTML 后处理 / 气�
   assert.ok(summary.assistantLightContrast >= 4.5, '浅色助手气泡对比度不足')
   assert.ok(summary.darkContrast.user >= 4.5, '深色用户气泡对比度不足')
   assert.ok(summary.darkContrast.assistant >= 4.5, '深色助手气泡对比度不足')
+  assert.ok(summary.copyLightContrast >= 4.5, '浅色复制按钮对比度不足')
+  assert.ok(summary.copyDarkContrast >= 4.5, '深色复制按钮对比度不足')
   process.stdout.write(
     '[browser-e2e] checks=' + summary.total
     + ' xss_payloads=' + summary.xssPayloads
     + ' light=' + summary.lightContrast.toFixed(2) + '/' + summary.assistantLightContrast.toFixed(2)
     + ' dark=' + summary.darkContrast.user.toFixed(2) + '/' + summary.darkContrast.assistant.toFixed(2)
+    + ' copy=' + summary.copyLightContrast.toFixed(2) + '/' + summary.copyDarkContrast.toFixed(2)
     + '\n',
   )
 })
@@ -142,4 +145,31 @@ test('视觉证据：浅色/深色气泡截图', { skip: SKIP_REASON }, () => {
     outputs.push(theme + '=' + buffer.length + 'B/' + width + 'x' + height)
   }
   process.stdout.write('[visual] ' + outputs.join(' ') + '\n')
+})
+
+test('视觉证据：代码复制按钮浅色/深色截图（含已复制反馈）', { skip: SKIP_REASON }, () => {
+  mkdirSync(ARTIFACTS, { recursive: true })
+  const outputs = []
+  for (const theme of ['light', 'dark']) {
+    const profile = freshProfile('copy-shot-' + theme)
+    const target = join(ARTIFACTS, 'copy-buttons-' + theme + '.png')
+    rmSync(target, { force: true })
+    const url = pathToFileURL(join(ROOT, 'test/fixtures/copy-visual.html')).href + '?theme=' + theme
+    execFileSync(CHROME, [
+      ...chromeArgs(profile),
+      '--virtual-time-budget=5000',
+      '--window-size=1100,800',
+      '--screenshot=' + target,
+      url,
+    ], { encoding: 'utf8', timeout: 180000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+    rmSync(profile, { recursive: true, force: true })
+    assert.ok(existsSync(target), '截图未生成: ' + target)
+    const buffer = readFileSync(target)
+    assert.ok(buffer.length > 10 * 1024, '截图体积异常: ' + buffer.length)
+    assert.equal(buffer.readUInt32BE(0), 0x89504e47, '不是 PNG')
+    assert.equal(buffer.readUInt32BE(16), 1100, '截图宽度异常')
+    assert.ok(buffer.readUInt32BE(20) >= 700, '截图高度异常')
+    outputs.push(theme + '=' + buffer.length + 'B')
+  }
+  process.stdout.write('[visual-copy] ' + outputs.join(' ') + '\n')
 })

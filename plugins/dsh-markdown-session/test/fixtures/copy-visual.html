@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>dsh-markdown-session 代码复制按钮视觉 fixture</title>
+<style>
+  /* 近似复刻 DSH 主题变量（取自 ui-theme design-platform.css）。 */
+  :root {
+    --dsh-chat-content-width: 748px;
+    --dsh-content-font-size: 14px;
+    --dsh-content-font-delta: 0px;
+    --dsw-radius-xl: 20px;
+    --dsw-radius-md: 8px;
+    --dsw-radius-sm: 4px;
+    --ds-font-family-code: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --dsw-alias-bg-base: rgb(255, 255, 255);
+    --dsw-alias-label-primary: rgb(15, 17, 21);
+    --dsw-alias-label-secondary: rgb(97, 102, 107);
+    --dsw-alias-markdown-code-block: rgb(249, 250, 251);
+    --dsw-alias-markdown-inline-code: rgb(250, 250, 250);
+    --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
+    --dsw-alias-border-l2: rgba(0, 0, 0, 0.1);
+    --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
+    --dsw-alias-state-business-primary: rgb(65, 118, 230);
+    --dsw-specific-bubble: rgb(237, 243, 254);
+  }
+  body[data-ds-dark-theme] {
+    --dsw-alias-bg-base: rgb(21, 21, 23);
+    --dsw-alias-label-primary: rgb(249, 250, 251);
+    --dsw-alias-label-secondary: rgb(207, 211, 214);
+    --dsw-alias-markdown-code-block: rgb(27, 27, 28);
+    --dsw-alias-markdown-inline-code: rgb(41, 41, 41);
+    --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
+    --dsw-alias-border-l2: rgba(255, 255, 255, 0.12);
+    --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+    --dsw-specific-bubble: rgb(44, 44, 46);
+  }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--dsw-alias-bg-base);
+    color: var(--dsw-alias-label-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: var(--dsh-content-font-size);
+    line-height: 22px;
+    padding: 24px 0 48px;
+  }
+  .page { max-width: 748px; margin: 0 auto; padding: 0 16px; }
+  .note { margin: 0 0 18px; padding: 8px 12px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-secondary); font-size: 12px; }
+  .section-label { margin: 22px 0 8px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+  [data-chat-flow-kind="user"] { display: block; margin: 12px 0; }
+  [data-chat-flow-kind="user"] > div { display: flex; flex-direction: column; align-items: flex-end; width: 100%; }
+  [data-chat-flow-kind="user"] [data-message-bubble] { max-width: min(calc(var(--dsh-chat-content-width) * 0.72), 82%); }
+  [data-message-bubble] {
+    background: var(--dsw-specific-bubble);
+    border-radius: var(--dsw-radius-xl);
+    max-width: 100%;
+    padding: 10px 16px;
+    color: var(--dsw-alias-label-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  [data-chat-flow-kind="assistant-step"] { display: flex; flex-direction: column; margin: 12px 0; }
+  [data-slot] { display: contents; }
+  .assist-root { display: flex; flex-direction: column; }
+  .assist-body { display: flex; flex-direction: column; gap: 16px; }
+  .markdown { overflow-wrap: anywhere; min-width: 0; }
+  /* 视觉 fixture 专用：正常使用中按钮只在 hover/focus 时显形；
+     截图无法悬停，这里强制显形仅用于展示按钮外观（生产 CSS 不含这条）。 */
+  html[data-dsh-md-session="on"] [data-dsh-md-copy] { opacity: 1 !important; pointer-events: auto !important; }
+</style>
+</head>
+<body>
+<div id="stage" class="page"></div>
+<script>
+  window.__ModuleLoader__ = { load(registration) { window.__registration = registration } }
+  // 截图里展示「已复制」反馈：注入剪贴板桩，避免 headless 剪贴板权限失败。
+  try {
+    Object.defineProperty(window.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText() { return Promise.resolve() } },
+    })
+  } catch (error) { /* 已有不可重定义属性时跳过反馈展示 */ }
+</script>
+<script src="../../client.js"></script>
+<script>
+  (function () {
+    'use strict'
+    var params = new URLSearchParams(location.search)
+    if (params.get('theme') === 'dark') document.body.setAttribute('data-ds-dark-theme', '')
+
+    var fakeReact = {
+      createElement: function (type, props) { return { type: type, props: props || {} } },
+      useMemo: function (factory) { return factory() },
+      useRef: function (value) { return { current: value } },
+      useState: function (value) { return [value, function () {}] },
+      useEffect: function () {},
+    }
+    var plugin = window.__registration.factory(function (specifier) {
+      if (specifier === 'react') return fakeReact
+      throw new Error('未声明的 require: ' + specifier)
+    })
+    var api = plugin.__test
+    plugin.apply({
+      slots: {
+        inject: function (name, callback) { var d = callback(); return d },
+        register: function () { return function () {} },
+      },
+      effect: function (callback) { var d = callback(); return d },
+      get: function () { return undefined },
+    })
+
+    var stage = document.getElementById('stage')
+
+    function sectionLabel(text) {
+      var label = document.createElement('div')
+      label.className = 'section-label'
+      label.textContent = text
+      stage.appendChild(label)
+    }
+
+    sectionLabel('用户消息 · 行内代码与围栏代码块（插件自渲染容器）')
+    var userFlow = document.createElement('div')
+    userFlow.setAttribute('data-chat-flow-kind', 'user')
+    var userColumn = document.createElement('div')
+    var userBubble = document.createElement('div')
+    userBubble.setAttribute('data-message-bubble', '')
+    var userBody = document.createElement('div')
+    userBody.setAttribute('data-dsh-md', 'user')
+    userBody.className = 'dsh-md-user'
+    userBody.innerHTML = api.renderUserMarkdown([
+      '行内代码 `npm run build` 旁边是正文，按钮出现在这一行右侧留白，不压正文、不改变行高。',
+      '',
+      '```javascript',
+      'const copied = navigator.clipboard.writeText(code)',
+      'await copied',
+      '```',
+      '',
+      '代码块右上角是复制按钮，悬停出现，点击后短暂显示「已复制」。',
+    ].join('\n'))
+    api.decorateUserTables(userBody, { table: 'Markdown 表格' })
+    userBubble.appendChild(userBody)
+    userColumn.appendChild(userBubble)
+    userFlow.appendChild(userColumn)
+    stage.appendChild(userFlow)
+    // 先入文档再装饰：位置测量需要真实布局。
+    api.decorateUserCode(userBody)
+    userBody.querySelector('code').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+
+    sectionLabel('助手消息 · 行内代码使用 body 浮动层（不改写上游节点）')
+    var assistantFlow = document.createElement('div')
+    assistantFlow.setAttribute('data-chat-flow-kind', 'assistant-step')
+    var anchor = document.createElement('div')
+    anchor.setAttribute('data-slot', 'conversation.chat.node')
+    var root = document.createElement('div')
+    root.className = 'assist-root'
+    var body = document.createElement('div')
+    body.className = 'assist-body'
+    var markdown = document.createElement('div')
+    markdown.className = 'markdown'
+    markdown.setAttribute('data-text-interaction-source', '')
+    markdown.innerHTML = api.renderUserMarkdown([
+      '助手消息里的行内代码 `dsh-markdown-session` 也有复制入口，代码块则由上游自带按钮。',
+      '',
+      '```js',
+      'const upstream = true',
+      '```',
+    ].join('\n'))
+    body.appendChild(markdown)
+    root.appendChild(body)
+    anchor.appendChild(root)
+    assistantFlow.appendChild(anchor)
+    stage.appendChild(assistantFlow)
+
+    // 展示浮动按钮：悬停助手消息里的行内代码（合成事件即可触发数据层显形）。
+    var inlineCode = markdown.querySelector('code')
+    inlineCode.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+
+    // 展示「已复制」反馈：定时重复点击用户代码块按钮，保证截图时反馈仍在（1.4s 会复位）。
+    var blockButton = userBody.querySelector('[data-dsh-md-copy="block"]')
+    if (blockButton !== null) {
+      blockButton.click()
+      setInterval(function () { blockButton.click() }, 800)
+    }
+  }())
+</script>
+</body>
+</html>
