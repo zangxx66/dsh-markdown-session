@@ -1,7 +1,7 @@
 /**
  * dsh-markdown-session — 浏览器半边（GENERATED FILE，勿手改）。
  * 由 scripts/build.mjs 生成：marked 16.4.2 (MIT) + DOMPurify 3.4.17 (Apache-2.0/MPL-2.0) 内联。
- * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=27ab29ef50d8b8a5。
+ * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=9538ec6cef253d16。
  * 许可证：见 vendor/marked.LICENSE.md、vendor/purify.LICENSE 与 README「第三方」小节。
  */
 window.__ModuleLoader__.load({
@@ -2711,6 +2711,39 @@ module.exports = purify_default;
   /** 竖线分组：链接组之后是列表组（GitHub 同款）。 */
   var TOOL_SEPARATOR_AFTER = { link: true }
 
+  /* ---- 会话消息代码复制按钮（用户消息真实按钮 + 助手消息 body 浮动层）----
+     非侵入原则：
+       - 用户消息的内容由插件自己渲染（dangerouslySetInnerHTML），可以在容器内做后处理
+         （与既有 decorateUserTables 同款），但只在插件拥有的 DOM 上加包裹/按钮；
+       - 助手消息是上游 React 管理的树，只允许 body 浮动层 + 事件委托，绝不包裹/改属性，
+         因此这里没有任何「给 code 加 tabindex / class」的写法。 ---- */
+  /** 复制按钮（真实 <button>，插件注入）。 */
+  var COPY_ATTR = 'data-dsh-md-copy'
+  /** 行内代码包裹层（只用于用户消息；绝对定位按钮，不影响行高/折行）。 */
+  var COPY_INLINE_ATTR = 'data-dsh-md-copy-inline'
+  /** 围栏代码块包裹层（只用于用户消息；按钮压在角落，不撑高代码块）。 */
+  var COPY_BLOCK_ATTR = 'data-dsh-md-copy-block'
+  /** 助手消息的 body 浮动层。 */
+  var COPY_LAYER_ATTR = 'data-dsh-md-copy-layer'
+  var COPY_COPIED_ATTR = 'data-copied'
+  /** 「已复制」反馈停留时长（ms）。 */
+  var COPY_FEEDBACK_MS = 1400
+  /** 指针离开代码后延迟隐藏浮动按钮（ms），给「移到按钮上」留时间。 */
+  var COPY_HIDE_DELAY_MS = 160
+  /** 用户消息行内按钮离代码较远（气泡右内边距），移动过去需要更长一点的时间。 */
+  var COPY_INLINE_HIDE_MS = 400
+  /** 行内/浮动按钮的基准尺寸（px，与 CSS 一致；用于定位与视口夹取）。 */
+  var COPY_BUTTON_WIDTH = 16
+  var COPY_BUTTON_HEIGHT = 18
+  /** 复制文案（随 <html lang> 本地化）。 */
+  var COPY_LABELS = {
+    zh: { copy: '复制', copied: '已复制' },
+    en: { copy: 'Copy', copied: 'Copied' },
+  }
+  /** 静态图标（可信常量；只写进插件自己创建的 span，不经过消息 HTML 与 sanitizer）。 */
+  var COPY_ICON_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
+  var CHECK_ICON_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
+
   /** 可见文案：Write / Preview 两个词在两种语言下都保持 GitHub 原文，其余提示本地化。 */
   var PREVIEW_COPY = {
     zh: {
@@ -3585,6 +3618,8 @@ module.exports = purify_default;
     var clearTimer = options.clearTimeout || (typeof clearTimeout === 'function' ? clearTimeout : null)
     var hookInstalled = false
     var renderCache = new Map()
+    /** 已注入复制按钮的用户消息容器（插件卸载时逐个还原，不等 React 卸载时序）。 */
+    var userCopyRoots = new Set()
     /** 每个浏览器实例一份：按 sessionId 保存 Write/Preview 模式。 */
     var modeRegistry = createModeRegistry()
     /** 静默降级的 warn 去重表（一个失败原因只提示一次）。 */
@@ -4012,6 +4047,274 @@ module.exports = purify_default;
       }
     }
 
+    /* ---------------- 会话消息代码复制：用户消息的真实按钮 ---------------- */
+
+    /** 当前会话语言下的复制文案。 */
+    function resolveCopyLabels() {
+      return COPY_LABELS[resolveDocumentLang()] || COPY_LABELS.en
+    }
+
+    /**
+     * 创建一个复制按钮（真实 <button>，自然进入 tab 序）。
+     * 图标、「已复制」文案都由插件自己维护；任何用户内容都不会进入这里。
+     * @param kind - 'inline' | 'block' | 'floating'（写进 data-dsh-md-copy，事件委托据此判定）
+     */
+    function createCopyButton(kind, labels) {
+      var button = doc.createElement('button')
+      button.setAttribute('type', 'button')
+      button.setAttribute(COPY_ATTR, kind)
+      button.setAttribute('aria-label', labels.copy)
+      button.setAttribute('title', labels.copy)
+      var icon = doc.createElement('span')
+      icon.setAttribute('data-dsh-md-copy-icon', '')
+      icon.setAttribute('aria-hidden', 'true')
+      icon.innerHTML = COPY_ICON_SVG
+      var check = doc.createElement('span')
+      check.setAttribute('data-dsh-md-copy-check', '')
+      check.setAttribute('aria-hidden', 'true')
+      check.innerHTML = CHECK_ICON_SVG
+      var text = doc.createElement('span')
+      text.setAttribute('data-dsh-md-copy-text', '')
+      text.setAttribute('aria-live', 'polite')
+      text.setAttribute('hidden', '')
+      button.appendChild(icon)
+      button.appendChild(check)
+      button.appendChild(text)
+      return button
+    }
+
+    /** 围栏代码块的剪贴板文本：只去掉 marked 渲染时补的那一个结尾换行。 */
+    function codeBlockCopyText(code) {
+      var text = String(code == null || code.textContent == null ? '' : code.textContent)
+      if (text.charAt(text.length - 1) === '\n') text = text.slice(0, -1)
+      return text
+    }
+
+    /** 代码所属的气泡：用户消息 [data-message-bubble]，助手消息是 slot 下的消息根 div。 */
+    function codeBubbleOf(code) {
+      if (code === null || code === undefined) return null
+      var userBubble = closestOf(code, '[data-message-bubble]')
+      if (userBubble !== null) return userBubble
+      var slot = closestOf(code, '[data-slot="conversation.chat.node"]')
+      if (slot !== null && slot.firstElementChild) return slot.firstElementChild
+      return null
+    }
+
+    /** 行内代码之后、同一气泡内的下一个可见内容（文字首字符或元素）的矩形；没有则 null。 */
+    function nextInlineContentRect(code) {
+      if (doc === null || doc === undefined || typeof doc.createRange !== 'function') return null
+      var limit = closestOf(code, '[data-chat-flow-kind]')
+      var node = code
+      var guard = 0
+      while (node !== null && node !== undefined && node !== limit && guard < 200) {
+        guard += 1
+        var next = node.nextSibling
+        while (next !== null && next !== undefined) {
+          if (next.nodeType === 3 && /\S/.test(String(next.nodeValue == null ? '' : next.nodeValue))) {
+            try {
+              var index = String(next.nodeValue).search(/\S/)
+              var range = doc.createRange()
+              range.setStart(next, index)
+              range.setEnd(next, index + 1)
+              var charRect = range.getBoundingClientRect()
+              if (charRect !== null && charRect !== undefined && Number(charRect.width) > 0) return charRect
+            } catch (error) { return null }
+          } else if (next.nodeType === 1) {
+            if (String(next.tagName || '').toUpperCase() === 'BR') return null
+            if (typeof next.getBoundingClientRect === 'function') {
+              var elementRect = next.getBoundingClientRect()
+              if (elementRect !== null && elementRect !== undefined && Number(elementRect.width) > 0) return elementRect
+            }
+          }
+          next = next.nextSibling
+        }
+        node = node.parentNode
+      }
+      return null
+    }
+
+    /**
+     * 行内代码复制按钮的落点（视口坐标）。
+     * 优先紧贴代码右侧；若同一行后面紧跟正文（会压字），或代码右侧已没有空间，
+     * 就把按钮放进气泡右内边距里（与代码同一行高，绝不盖住正文）。
+     * @returns {null | { left, right, top, anchor: 'left'|'right' }}
+     */
+    function inlineCopyAnchor(code, width, height) {
+      if (code === null || code === undefined || typeof code.getBoundingClientRect !== 'function') return null
+      var rect = code.getBoundingClientRect()
+      if (!(Number(rect.width) > 0) || !(Number(rect.height) > 0)) return null
+      var gap = 3
+      var left = Number(rect.right) + gap
+      var top = Number(rect.top) + (Number(rect.height) - height) / 2
+      var anchor = 'left'
+      var bubble = codeBubbleOf(code)
+      if (bubble !== null && typeof bubble.getBoundingClientRect === 'function') {
+        var bubbleRect = bubble.getBoundingClientRect()
+        if (Number(bubbleRect.width) > 0) {
+          var paddingRight = 16
+          try {
+            if (win !== null && win !== undefined && typeof win.getComputedStyle === 'function') {
+              var parsed = parseFloat(win.getComputedStyle(bubble).paddingRight)
+              if (isFinite(parsed)) paddingRight = parsed
+            }
+          } catch (error) { /* 取不到就按 16px */ }
+          var contentRight = Number(bubbleRect.right) - paddingRight
+          var follower = nextInlineContentRect(code)
+          var sameLine = follower !== null
+            && Number(follower.bottom) > Number(rect.top) + 1
+            && Number(follower.top) < Number(rect.bottom) - 1
+          var fitsAfterCode = left + width <= contentRight - 1
+          if (sameLine || !fitsAfterCode) {
+            // 放进右内边距：按钮右缘贴气泡内容区右缘，宽度朝气泡内生长。
+            left = Number(bubbleRect.right) - width
+            anchor = 'right'
+          }
+        }
+      }
+      var viewWidth = 0
+      try { viewWidth = Number(win !== null && win !== undefined ? win.innerWidth : 0) || 0 } catch (error) { viewWidth = 0 }
+      // 只对「当前在视口内」的目标做夹取：消息可能还滚动在视口外，夹取会把按钮
+      // 拽到错误位置（相对定位的按钮应当跟着代码一起在视口外）。
+      var visibleHorizontally = viewWidth === 0 || (Number(rect.left) < viewWidth && Number(rect.right) > 0)
+      if (left < 2) left = 2
+      if (visibleHorizontally && viewWidth > 0 && left + width > viewWidth - 2) left = viewWidth - width - 2
+      var viewHeight = 0
+      try { viewHeight = Number(win !== null && win !== undefined ? win.innerHeight : 0) || 0 } catch (error) { viewHeight = 0 }
+      var visibleVertically = viewHeight === 0 || (Number(rect.top) < viewHeight && Number(rect.bottom) > 0)
+      if (visibleVertically && viewHeight > 0 && top + height > viewHeight - 2) top = viewHeight - height - 2
+      if (visibleVertically && top < 2) top = 2
+      return { left: Math.round(left), top: Math.round(top), right: Math.round(left) + width, anchor: anchor }
+    }
+
+    /**
+     * 按测量结果定位用户消息里的行内复制按钮（绝对定位，不改变行高/布局）。
+     * 每次 hover / focusin / resize 都重新量一次，气泡宽度变化后仍贴在正确位置。
+     */
+    function positionInlineButton(button) {
+      if (button === null || button === undefined || button.nodeType !== 1) return false
+      var wrapper = button.parentNode
+      if (wrapper === null || wrapper === undefined || typeof wrapper.querySelector !== 'function') return false
+      var code = wrapper.querySelector('code')
+      if (code === null || code === undefined) return false
+      if (typeof wrapper.getBoundingClientRect !== 'function') return false
+      var wrapperRect = wrapper.getBoundingClientRect()
+      if (!(Number(wrapperRect.width) > 0) && !(Number(wrapperRect.height) > 0)) return false
+      var anchor = inlineCopyAnchor(code, COPY_BUTTON_WIDTH, COPY_BUTTON_HEIGHT)
+      if (anchor === null) return false
+      try {
+        button.style.top = (anchor.top - Number(wrapperRect.top)) + 'px'
+        button.style.bottom = 'auto'
+        button.style.margin = '0'
+        if (anchor.anchor === 'right') {
+          button.style.left = 'auto'
+          button.style.right = (Number(wrapperRect.right) - anchor.right) + 'px'
+        } else {
+          button.style.right = 'auto'
+          button.style.left = (anchor.left - Number(wrapperRect.left)) + 'px'
+        }
+        button.setAttribute('data-dsh-md-copy-positioned', '1')
+        return true
+      } catch (error) {
+        return false
+      }
+    }
+
+    /** resize 后重新贴一次所有用户消息行内按钮（气泡宽度可能变了）。 */
+    function positionAllInlineButtons() {
+      if (doc === null || doc === undefined || typeof doc.querySelectorAll !== 'function') return
+      var wrappers
+      try { wrappers = doc.querySelectorAll('[' + COPY_INLINE_ATTR + ']') } catch (error) { return }
+      for (var index = 0; index < wrappers.length; index++) {
+        var wrapper = wrappers[index]
+        if (wrapper === null || wrapper === undefined || typeof wrapper.querySelector !== 'function') continue
+        var button = wrapper.querySelector('[' + COPY_ATTR + ']')
+        if (button !== null && button !== undefined) positionInlineButton(button)
+      }
+    }
+
+    /**
+     * 给用户消息（插件自渲染容器）里的围栏代码块与行内代码加复制按钮。
+     * - 只动插件自己拥有的 DOM（dangerouslySetInnerHTML 的内容），不碰上游节点；
+     * - 幂等：已包裹的 pre/code 直接跳过，重复调用不会套娃；
+     * - 包裹层只有 position:relative，按钮绝对定位 → 不改变行高与折行。
+     * @returns 本次新装饰的数量
+     */
+    function decorateUserCode(root) {
+      if (root === null || root === undefined || doc === null || doc === undefined) return 0
+      if (typeof root.querySelectorAll !== 'function') return 0
+      userCopyRoots.add(root)
+      var labels = resolveCopyLabels()
+      var count = 0
+      var nodes
+      try { nodes = root.querySelectorAll('pre, code') } catch (error) { return 0 }
+      for (var index = 0; index < nodes.length; index++) {
+        var node = nodes[index]
+        if (node === null || node === undefined || node.nodeType !== 1) continue
+        var parent = node.parentNode
+        if (parent === null || parent === undefined || parent.nodeType !== 1) continue
+        var tag = String(node.tagName || '').toUpperCase()
+        if (tag === 'PRE') {
+          if (parent.getAttribute && parent.getAttribute(COPY_BLOCK_ATTR) === '1') continue
+          var block = doc.createElement('div')
+          block.setAttribute(COPY_BLOCK_ATTR, '1')
+          block.setAttribute('class', 'dsh-md-copy-block')
+          parent.insertBefore(block, node)
+          block.appendChild(node)
+          block.appendChild(createCopyButton('block', labels))
+          count += 1
+          continue
+        }
+        if (tag !== 'CODE') continue
+        // 围栏代码块里的 code 由块级按钮负责；不要再套行内按钮。
+        if (typeof node.closest === 'function' && node.closest('pre') !== null) continue
+        if (parent.getAttribute && parent.getAttribute(COPY_INLINE_ATTR) === '1') continue
+        var inline = doc.createElement('span')
+        inline.setAttribute(COPY_INLINE_ATTR, '1')
+        inline.setAttribute('class', 'dsh-md-copy-inline')
+        parent.insertBefore(inline, node)
+        inline.appendChild(node)
+        var inlineButton = createCopyButton('inline', labels)
+        inline.appendChild(inlineButton)
+        positionInlineButton(inlineButton)
+        count += 1
+      }
+      return count
+    }
+
+    /**
+     * 还原 decorateUserCode 的全部改动：拆掉包裹层、删除按钮，把原始节点放回原位。
+     * 幂等；容器已被 React 移除时也是安全 no-op。
+     * @returns 拆掉的包裹层数量
+     */
+    function undecorateUserCode(root) {
+      if (root === null || root === undefined || typeof root.querySelectorAll !== 'function') return 0
+      userCopyRoots.delete(root)
+      var wrappers
+      try { wrappers = root.querySelectorAll('[' + COPY_INLINE_ATTR + '], [' + COPY_BLOCK_ATTR + ']') } catch (error) { return 0 }
+      var removed = 0
+      for (var index = wrappers.length - 1; index >= 0; index--) {
+        var wrapper = wrappers[index]
+        var parent = wrapper.parentNode
+        if (parent === null || parent === undefined) continue
+        while (wrapper.childNodes.length > 0) {
+          var child = wrapper.childNodes[0]
+          wrapper.removeChild(child)
+          var isButton = child.nodeType === 1 && child.getAttribute && child.getAttribute(COPY_ATTR) !== null
+          if (!isButton) parent.insertBefore(child, wrapper)
+        }
+        parent.removeChild(wrapper)
+        removed += 1
+      }
+      // 兜底：清掉任何残留按钮（例如包裹层已被上游重渲染移除、按钮却还在）。
+      var strays
+      try { strays = root.querySelectorAll('[' + COPY_ATTR + ']') } catch (error) { strays = [] }
+      for (var strayIndex = strays.length - 1; strayIndex >= 0; strayIndex--) {
+        var button = strays[strayIndex]
+        if (button.parentNode !== null && button.parentNode !== undefined) button.parentNode.removeChild(button)
+      }
+      return removed
+    }
+
     function createUserTextComponent() {
       if (React === null || React === undefined || typeof React.createElement !== 'function') return null
       function MarkdownUserText(props) {
@@ -4044,6 +4347,18 @@ module.exports = purify_default;
         React.useEffect(function () {
           if (preview) return
           decorateUserTables(containerRef.current, labels)
+        }, [html, preview])
+
+        // 代码复制按钮：内容由插件自己渲染，可以安全地在容器内包裹；卸载时逐项还原。
+        React.useEffect(function () {
+          if (preview) return undefined
+          var root = containerRef.current
+          if (root === null || root === undefined) return undefined
+          decorateUserCode(root)
+          return function () {
+            userCopyRoots.delete(root)
+            undecorateUserCode(root)
+          }
         }, [html, preview])
 
         if (preview) {
@@ -4918,6 +5233,403 @@ module.exports = purify_default;
       }
     }
 
+    /* ---------------- 会话消息代码复制：助手消息浮动层 + 统一事件委托 ---------------- */
+
+    function elementOf(node) {
+      if (node === null || node === undefined) return null
+      if (node.nodeType === 1) return node
+      if (node.nodeType === 3) return node.parentNode !== null && node.parentNode !== undefined && node.parentNode.nodeType === 1 ? node.parentNode : null
+      return null
+    }
+
+    function closestOf(node, selector) {
+      var element = elementOf(node)
+      if (element === null || typeof element.closest !== 'function') return null
+      try { return element.closest(selector) } catch (error) { return null }
+    }
+
+    /**
+     * 装一套「代码复制」能力：
+     *   ① 用户消息：decorateUserCode 注入的真实按钮（本管理器统一处理点击/反馈/卸载）；
+     *   ② 助手消息：body 浮动层 + 事件委托，只在行内代码上出现；代码块保持上游自带按钮。
+     * 浮层与所有监听都登记在返回的 dispose 里，卸载后 DOM 与监听全部消失。
+     */
+    function installCodeCopy() {
+      if (doc === null || doc === undefined || typeof doc.addEventListener !== 'function') return null
+      var host = doc.body || doc.documentElement
+      if (host === null || host === undefined || typeof host.appendChild !== 'function') return null
+      var labels = resolveCopyLabels()
+      var layer = doc.createElement('div')
+      layer.setAttribute(COPY_LAYER_ATTR, '1')
+      layer.setAttribute('aria-hidden', 'true')
+      layer.setAttribute('data-visible', '0')
+      var floatingButton = createCopyButton('floating', labels)
+      floatingButton.setAttribute('tabindex', '-1')
+      layer.appendChild(floatingButton)
+      try { host.appendChild(layer) } catch (error) { return null }
+
+      var active = null
+      var hideTimer = null
+      /** 用户消息行内按钮是绝对定位在气泡内边距里的：指针离开代码后还要能移到按钮上，
+          所以显形由 JS 的延迟隐藏控制（纯 CSS :hover 在指针离开代码时会立刻失形）。 */
+      var hoveredInlineButton = null
+      var inlineHideTimer = null
+      var destroyed = false
+      var feedbackTimers = new Map()
+      var listeners = []
+
+      function clearHideTimer() {
+        if (hideTimer !== null && clearTimer !== null) clearTimer(hideTimer)
+        hideTimer = null
+      }
+
+      function hide() {
+        clearHideTimer()
+        active = null
+        if (layer.getAttribute('data-visible') === '0') return
+        layer.setAttribute('data-visible', '0')
+        layer.setAttribute('aria-hidden', 'true')
+      }
+
+      function scheduleHide() {
+        if (destroyed || hideTimer !== null) return
+        if (setTimer === null) { hide(); return }
+        hideTimer = setTimer(function () {
+          hideTimer = null
+          if (!destroyed) hide()
+        }, COPY_HIDE_DELAY_MS)
+      }
+
+      function hideInlineButton() {
+        if (hoveredInlineButton !== null) hoveredInlineButton.removeAttribute('data-shown')
+        hoveredInlineButton = null
+      }
+
+      function showInlineButton(button) {
+        if (button === null || button === undefined) return
+        if (inlineHideTimer !== null && clearTimer !== null) clearTimer(inlineHideTimer)
+        inlineHideTimer = null
+        if (hoveredInlineButton !== null && hoveredInlineButton !== button) hoveredInlineButton.removeAttribute('data-shown')
+        hoveredInlineButton = button
+        button.setAttribute('data-shown', '1')
+      }
+
+      function scheduleInlineHide() {
+        if (destroyed || hoveredInlineButton === null || inlineHideTimer !== null) return
+        if (setTimer === null) { hideInlineButton(); return }
+        inlineHideTimer = setTimer(function () {
+          inlineHideTimer = null
+          if (!destroyed) hideInlineButton()
+        }, COPY_INLINE_HIDE_MS)
+      }
+
+      function inLayer(node) {
+        if (layer === null || node === null || node === undefined) return false
+        if (node === layer || node === floatingButton) return true
+        if (typeof node.nodeType !== 'number') return false
+        return typeof layer.contains === 'function' && layer.contains(node)
+      }
+
+      /** 这条 code 是否属于「助手消息正文」：排除代码块、思考块、预览、用户消息与编辑区。 */
+      function isAssistantInlineCode(code) {
+        var node = code
+        while (node !== null && node !== undefined) {
+          if (node.nodeType === 1) {
+            var tag = String(node.tagName || '').toUpperCase()
+            if (tag === 'PRE') return false
+            if (node.getAttribute) {
+              if (node.getAttribute('data-dsh-md') === 'preview') return false
+              if (node.getAttribute('data-dsh-md') === 'user') return false
+              if (node.getAttribute('contenteditable') === 'true') return false
+              if (node.getAttribute('data-variant') === 'think') return false
+              if (node.getAttribute('data-chat-group-part') === 'reasoning') return false
+              if (node.getAttribute('data-code-block-content') !== null) return false
+              if (node.getAttribute(COPY_INLINE_ATTR) === '1' || node.getAttribute(COPY_BLOCK_ATTR) === '1') return false
+            }
+          }
+          node = node.parentNode
+        }
+        return closestOf(code, '[data-chat-flow-kind="assistant-step"]') !== null
+      }
+
+      function resolveInlineCode(node) {
+        var code = closestOf(node, 'code')
+        if (code === null) return null
+        if (!isAssistantInlineCode(code)) return null
+        return code
+      }
+
+      function show(code) {
+        clearHideTimer()
+        active = code
+        var anchor = inlineCopyAnchor(code, COPY_BUTTON_WIDTH, COPY_BUTTON_HEIGHT)
+        if (anchor === null) {
+          hide()
+          return
+        }
+        var viewWidth = 0
+        try {
+          viewWidth = Number(win !== null && win !== undefined ? win.innerWidth : 0) || 0
+        } catch (error) { /* 量不到视口就只做相对定位 */ }
+        layer.style.top = anchor.top + 'px'
+        if (anchor.anchor === 'right' && viewWidth > 0) {
+          layer.style.left = 'auto'
+          layer.style.right = (viewWidth - anchor.right) + 'px'
+        } else {
+          layer.style.right = 'auto'
+          layer.style.left = anchor.left + 'px'
+        }
+        layer.setAttribute('data-visible', '1')
+        layer.setAttribute('aria-hidden', 'false')
+      }
+
+      function resetCopyButton(button) {
+        if (button === null || button === undefined) return
+        button.removeAttribute(COPY_COPIED_ATTR)
+        button.setAttribute('aria-label', labels.copy)
+        var text = typeof button.querySelector === 'function' ? button.querySelector('[data-dsh-md-copy-text]') : null
+        if (text !== null && text !== undefined) {
+          text.textContent = ''
+          text.setAttribute('hidden', '')
+        }
+      }
+
+      function flashCopied(button) {
+        if (destroyed || button === null || button === undefined) return
+        var previous = feedbackTimers.get(button)
+        if (previous !== undefined) {
+          if (clearTimer !== null) clearTimer(previous)
+          feedbackTimers.delete(button)
+        }
+        if (setTimer === null) return // 没有定时器就不进入「已复制」态，避免状态卡死
+        button.setAttribute(COPY_COPIED_ATTR, '1')
+        button.setAttribute('aria-label', labels.copied)
+        var text = typeof button.querySelector === 'function' ? button.querySelector('[data-dsh-md-copy-text]') : null
+        if (text !== null && text !== undefined) {
+          text.textContent = labels.copied
+          text.removeAttribute('hidden')
+        }
+        var timer = setTimer(function () {
+          feedbackTimers.delete(button)
+          if (!destroyed) resetCopyButton(button)
+        }, COPY_FEEDBACK_MS)
+        feedbackTimers.set(button, timer)
+      }
+
+      /** 从按钮反推要复制的原文：用户消息读插件包裹层，浮动层读当前悬停的 code。 */
+      function buttonCopyText(button) {
+        var kind = button.getAttribute(COPY_ATTR)
+        if (kind === 'floating') {
+          if (active === null || active === undefined) return null
+          return String(active.textContent == null ? '' : active.textContent)
+        }
+        var holder = button.parentNode
+        if (holder === null || holder === undefined || typeof holder.querySelector !== 'function') return null
+        var code = holder.querySelector('code')
+        if (code === null) {
+          if (kind !== 'block') return null
+          code = holder.querySelector('pre')
+        }
+        if (code === null) return null
+        if (kind === 'block') return codeBlockCopyText(code)
+        return String(code.textContent == null ? '' : code.textContent)
+      }
+
+      function copyButton(button) {
+        var text = buttonCopyText(button)
+        if (text === null) return
+        var clipboard = null
+        try {
+          var navigatorRef = win !== null && win !== undefined ? win.navigator : null
+          clipboard = navigatorRef !== null && navigatorRef !== undefined ? navigatorRef.clipboard : null
+        } catch (error) { clipboard = null }
+        if (clipboard === null || clipboard === undefined || typeof clipboard.writeText !== 'function') {
+          warnOnce('copy-clipboard', '剪贴板 API 不可用，复制按钮已静默降级。')
+          return
+        }
+        var result = null
+        try { result = clipboard.writeText(text) } catch (error) {
+          warnOnce('copy-write', '复制到剪贴板失败（已静默降级）。')
+          return
+        }
+        if (result === null || result === undefined || typeof result.then !== 'function') {
+          flashCopied(button)
+          return
+        }
+        result.then(function () {
+          flashCopied(button)
+        }, function () {
+          warnOnce('copy-write', '复制到剪贴板失败（已静默降级）。')
+        })
+      }
+
+      function closestCopyButton(node) {
+        return closestOf(node, '[' + COPY_ATTR + ']')
+      }
+
+      function onPointerOver(event) {
+        if (destroyed || event === null || event === undefined) return
+        if (inLayer(event.target)) { clearHideTimer(); return }
+        // 用户消息的行内按钮：先按当前气泡几何重新贴一次，再用 data-shown 显形。
+        // 按钮位于气泡右内边距（不在代码元素上方），不能依赖 :hover 的祖先关系，
+        // 否则指针一离开代码按钮就消失、根本移不过去。
+        var userWrapper = closestOf(event.target, '[' + COPY_INLINE_ATTR + ']')
+        if (userWrapper !== null) {
+          var userButton = typeof userWrapper.querySelector === 'function' ? userWrapper.querySelector('[' + COPY_ATTR + ']') : null
+          if (userButton !== null && userButton !== undefined) {
+            positionInlineButton(userButton)
+            showInlineButton(userButton)
+          }
+          return
+        }
+        var code = resolveInlineCode(event.target)
+        if (code !== null) {
+          if (code !== active) show(code)
+          return
+        }
+        if (active !== null) scheduleHide()
+      }
+
+      function onPointerOut(event) {
+        if (destroyed || event === null || event === undefined) return
+        var related = event.relatedTarget
+        // 用户消息行内按钮：指针离开代码/包裹层后延迟隐藏；移到按钮上则保持。
+        var leftWrapper = closestOf(event.target, '[' + COPY_INLINE_ATTR + ']')
+        if (leftWrapper !== null) {
+          var leftButton = typeof leftWrapper.querySelector === 'function' ? leftWrapper.querySelector('[' + COPY_ATTR + ']') : null
+          if (leftButton !== null && leftButton !== undefined) {
+            if (related !== null && related !== undefined && (related === leftButton || (typeof leftButton.contains === 'function' && leftButton.contains(elementOf(related))))) return
+            scheduleInlineHide()
+          }
+          return
+        }
+        var leftInlineButton = closestOf(event.target, '[' + COPY_ATTR + ']')
+        if (leftInlineButton !== null && leftInlineButton.getAttribute(COPY_ATTR) === 'inline') {
+          if (related !== null && related !== undefined && closestOf(related, '[' + COPY_INLINE_ATTR + ']') === leftInlineButton.parentNode) return
+          scheduleInlineHide()
+          return
+        }
+        if (inLayer(event.target)) {
+          if (related === null || related === undefined || !inLayer(related)) scheduleHide()
+          return
+        }
+        if (active === null) return
+        if (inLayer(related)) { clearHideTimer(); return }
+        var code = resolveInlineCode(event.target)
+        if (code === null) return
+        if (related !== null && related !== undefined && typeof code.contains === 'function' && code.contains(related)) return
+        scheduleHide()
+      }
+
+      function onFocusIn(event) {
+        if (destroyed || event === null || event === undefined) return
+        if (inLayer(event.target)) { clearHideTimer(); return }
+        // 用户消息按钮被键盘聚焦：重新贴位置（气泡宽度可能已随窗口变化）。
+        var focusedButton = closestOf(event.target, '[' + COPY_ATTR + ']')
+        if (focusedButton !== null && focusedButton.getAttribute(COPY_ATTR) === 'inline' && focusedButton.parentNode) {
+          positionInlineButton(focusedButton)
+          return
+        }
+        var userWrapper = closestOf(event.target, '[' + COPY_INLINE_ATTR + ']')
+        if (userWrapper !== null) {
+          var userButton = typeof userWrapper.querySelector === 'function' ? userWrapper.querySelector('[' + COPY_ATTR + ']') : null
+          if (userButton !== null && userButton !== undefined) positionInlineButton(userButton)
+          return
+        }
+        var code = resolveInlineCode(event.target)
+        if (code !== null) show(code)
+      }
+
+      function onFocusOut(event) {
+        if (destroyed || active === null || event === null || event === undefined) return
+        if (inLayer(event.relatedTarget)) { clearHideTimer(); return }
+        scheduleHide()
+      }
+
+      function onKeyDown(event) {
+        if (destroyed || event === null || event === undefined) return
+        if (event.key === 'Escape' || event.key === 'Esc') hide()
+      }
+
+      function onScroll() {
+        if (destroyed) return
+        if (active !== null) hide()
+        hideInlineButton()
+      }
+
+      function onResize() {
+        if (destroyed) return
+        if (active !== null) hide()
+        hideInlineButton()
+        positionAllInlineButtons()
+      }
+
+      function onPressStart(event) {
+        if (destroyed || event === null || event === undefined) return
+        var button = closestCopyButton(event.target)
+        if (button === null) return
+        // 不让点击复制按钮触发文本选中/焦点转移；按钮本身仍可用 Enter/Space 激活。
+        if (typeof event.preventDefault === 'function') event.preventDefault()
+      }
+
+      function onClick(event) {
+        if (destroyed || event === null || event === undefined) return
+        var button = closestCopyButton(event.target)
+        if (button === null) return
+        if (typeof event.preventDefault === 'function') event.preventDefault()
+        if (typeof event.stopPropagation === 'function') event.stopPropagation()
+        copyButton(button)
+      }
+
+      function listen(type, handler, capture) {
+        try {
+          doc.addEventListener(type, handler, capture === true)
+          listeners.push({ type: type, handler: handler, capture: capture === true })
+        } catch (error) { /* 不支持该事件就不注册 */ }
+      }
+
+      listen('pointerover', onPointerOver, true)
+      listen('pointerout', onPointerOut, true)
+      listen('focusin', onFocusIn, true)
+      listen('focusout', onFocusOut, true)
+      listen('keydown', onKeyDown, false)
+      listen('scroll', onScroll, true)
+      listen('resize', onResize, false)
+      listen('pointerdown', onPressStart, true)
+      listen('mousedown', onPressStart, true)
+      listen('click', onClick, true)
+
+      return {
+        layer: layer,
+        button: floatingButton,
+        dispose: function () {
+          if (destroyed) return
+          destroyed = true
+          clearHideTimer()
+          if (inlineHideTimer !== null && clearTimer !== null) clearTimer(inlineHideTimer)
+          inlineHideTimer = null
+          hideInlineButton()
+          feedbackTimers.forEach(function (timer) {
+            if (clearTimer !== null) clearTimer(timer)
+          })
+          feedbackTimers.clear()
+          active = null
+          for (var index = 0; index < listeners.length; index++) {
+            var entry = listeners[index]
+            try { doc.removeEventListener(entry.type, entry.handler, entry.capture) } catch (error) { /* 已移除 */ }
+          }
+          listeners = []
+          try { if (layer.parentNode !== null && layer.parentNode !== undefined) layer.parentNode.removeChild(layer) } catch (error) { /* 已移除 */ }
+          // 插件卸载时不等 React 卸载时序：主动拆掉用户消息里已注入的按钮。
+          var roots = Array.from(userCopyRoots)
+          for (var rootIndex = 0; rootIndex < roots.length; rootIndex++) {
+            try { undecorateUserCode(roots[rootIndex]) } catch (error) { /* 单条消息失败不影响其它 */ }
+          }
+          userCopyRoots.clear()
+        },
+      }
+    }
+
     /* ---------------- 插件生命周期 ---------------- */
 
     function apply(ctx) {
@@ -4986,6 +5698,10 @@ module.exports = purify_default;
 
       var processor = installAssistantProcessor()
       if (processor !== null) addDisposer(processor.dispose)
+
+      // 代码复制：用户消息按钮由组件注入后委托到这里处理；助手消息走 body 浮动层。
+      var codeCopy = installCodeCopy()
+      if (codeCopy !== null) addDisposer(codeCopy.dispose)
 
       // 输入框扩展：格式工具栏 + 预览面板都走 overlay 槽（切换入口在工具栏右侧，
       // 底部工具行不再有独立控件）；关闭时两个组件都返回 null。
@@ -5073,6 +5789,15 @@ module.exports = purify_default;
       escapeHtml: escapeHtml,
       createUserTextComponent: function () { return UserTextComponent },
       decorateUserTables: decorateUserTables,
+      decorateUserCode: decorateUserCode,
+      undecorateUserCode: undecorateUserCode,
+      codeBlockCopyText: codeBlockCopyText,
+      COPY_ATTR: COPY_ATTR,
+      COPY_INLINE_ATTR: COPY_INLINE_ATTR,
+      COPY_BLOCK_ATTR: COPY_BLOCK_ATTR,
+      COPY_LAYER_ATTR: COPY_LAYER_ATTR,
+      COPY_FEEDBACK_MS: COPY_FEEDBACK_MS,
+      COPY_LABELS: COPY_LABELS,
       detectPreviewMode: detectPreviewMode,
       clearCache: function () { renderCache.clear() },
       __internals: {
@@ -5116,6 +5841,38 @@ module.exports = purify_default;
     'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] :not(pre)>code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);background:var(--dsw-alias-markdown-inline-code);border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm,4px);padding:0 5px;font-size:.875em}',
     'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] pre{margin:8px 0;padding:10px 12px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-markdown-code-block);overflow-x:auto;max-width:100%}',
     'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] pre code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:.875em;background:none;border:none;padding:0;white-space:pre}',
+    /* ---- 代码复制按钮（用户消息真实按钮 / 助手消息浮动层） ----
+       用户消息：包裹层只加 position:relative（行内包裹仍为 inline），按钮绝对定位，
+       因此不改变行内代码行高、不改变代码块高度与折行；按钮只在 hover / 键盘聚焦
+       （:focus-within）时显形，并带 user-select:none，不进入文本选择。
+       助手消息：body 浮动层 position:fixed，落定在行内代码右侧，不进入消息 DOM。 ---- */
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-inline{position:relative;display:inline}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-block{position:relative;display:block}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-inline>[data-dsh-md-copy]{position:absolute;left:calc(100% + 2px);top:0;bottom:0;margin:auto 0}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-block>[data-dsh-md-copy]{position:absolute;top:4px;right:6px}',
+    /* 包裹层会让 pre 从「容器直接子元素」变成「包裹层第一个/最后一个子元素」，
+       从而误中 .dsh-md-user 的 :first-child/:last-child 外边距归零规则。
+       这里按「包裹前」的语义显式还原：中间 8px、首块无上边距、末块无下边距。 */
+    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] .dsh-md-copy-block>pre{margin-top:8px;margin-bottom:8px}',
+    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] .dsh-md-copy-block:first-child>pre{margin-top:0}',
+    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] .dsh-md-copy-block:last-child>pre{margin-bottom:0}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy]{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:3px;height:18px;min-width:16px;padding:0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm,4px);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:1;white-space:nowrap;cursor:pointer;appearance:none;opacity:0;pointer-events:none;user-select:none;-webkit-user-select:none;transition:color .12s ease,background-color .12s ease,border-color .12s ease}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy] svg{display:block;flex:0 0 auto}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy] [data-dsh-md-copy-icon]{display:block}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy] [data-dsh-md-copy-check]{display:none}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy] [data-dsh-md-copy-text]{display:none}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-inline:hover>[data-dsh-md-copy], html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-inline:focus-within>[data-dsh-md-copy], html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-block:hover>[data-dsh-md-copy], html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-block:focus-within>[data-dsh-md-copy]{opacity:1;pointer-events:auto}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy][data-shown="1"]{opacity:1;pointer-events:auto}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy]:hover, html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy]:focus-visible{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l1)}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy]:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy][data-copied="1"]{opacity:1;pointer-events:auto;height:20px;min-width:20px;padding:0 6px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border-color:var(--dsw-alias-border-l2)}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy][data-copied="1"] [data-dsh-md-copy-icon]{display:none}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy][data-copied="1"] [data-dsh-md-copy-check]{display:block}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy][data-copied="1"] [data-dsh-md-copy-text]{display:inline}',
+    /* 助手消息浮动层：固定定位，hover/focus 才显形；按钮自带底色与阴影，压在正文之上也可读。 */
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy-layer]{position:fixed;z-index:80;display:flex;align-items:center;margin:0;padding:0;border:0;line-height:0;opacity:0;pointer-events:none;transition:opacity .12s ease}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy-layer][data-visible="1"]{opacity:1;pointer-events:auto}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy-layer] [data-dsh-md-copy]{opacity:1;pointer-events:auto;box-shadow:0 2px 8px rgba(0,0,0,.16)}',
     '.dsh-md-user-preview{display:inline;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}',
     '.dsh-md-table-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;margin:8px 0}',
     '.dsh-md-table-scroll:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}',

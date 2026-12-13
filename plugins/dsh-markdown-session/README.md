@@ -7,12 +7,15 @@ DSH Web GUI 的会话 Markdown 渲染插件（客户端增强，单包双半边�
 - **XSS 防护**：所有消息内容视为不可信。DOMPurify 强白名单（标签 + 属性 + URI 正则 + `afterSanitizeAttributes` 钩子），没有 sanitizer 时失败关闭。
 - **聊天气泡**：用户右对齐（沿用上游 `.userRow` 结构）、助手左对齐；气泡锚在消息根，**流式与历史中间 step 同样有气泡**（不依赖 settled 才有的属性）；浅/深色都使用 DSH 主题变量。
 - **输入框 Markdown 格式工具栏 + Write / Preview**：composer 编辑器上方一行 GitHub 评论框同款格式工具栏（标题/粗体/斜体/行内代码/引用/链接/无序/有序/任务列表，内联 SVG + aria-label + tooltip），右侧是 Write / Preview 分段切换；点击按钮通过宿主 `inputActions.insertText` 在选区/光标处写入 Markdown（包裹、行前缀 toggle、标题循环），Preview 用**与消息渲染完全相同的管线**（marked GFM → DOMPurify 强白名单）把当前草稿渲染成只读预览。两个模式共用同一份草稿（切换往返逐字符不丢、不触发发送、不改草稿）。
+- **代码复制按钮**：用户消息的围栏代码块（右上角）与行内代码（气泡右内边距、与代码同一行高）都有复制按钮；助手消息只给行内代码加复制入口（body 浮动层 + 事件委托，**不改写上游 React 节点**），代码块保留上游自带按钮。按钮只在 hover / 键盘聚焦时显形，复制成功后短暂显示「已复制」；剪贴板不可用时静默降级。
 - **可逆卸载**：禁用插件后移除样式、根属性、MutationObserver，并把已替换的 HTML 还原成字面文本。
 
 ![浅色](https://raw.githubusercontent.com/zangxx66/dsh-markdown-session/master/plugins/dsh-markdown-session/test/artifacts/bubbles-light.png)
 ![深色](https://raw.githubusercontent.com/zangxx66/dsh-markdown-session/master/plugins/dsh-markdown-session/test/artifacts/bubbles-dark.png)
 ![输入框格式工具栏（浅色）](https://raw.githubusercontent.com/zangxx66/dsh-markdown-session/master/plugins/dsh-markdown-session/test/artifacts/composer-toolbar-light.png)
 ![输入框 Preview（浅色）](https://raw.githubusercontent.com/zangxx66/dsh-markdown-session/master/plugins/dsh-markdown-session/test/artifacts/composer-preview-light.png)
+![代码复制按钮（浅色）](https://raw.githubusercontent.com/zangxx66/dsh-markdown-session/master/plugins/dsh-markdown-session/test/artifacts/copy-buttons-light.png)
+![代码复制按钮（深色）](https://raw.githubusercontent.com/zangxx66/dsh-markdown-session/master/plugins/dsh-markdown-session/test/artifacts/copy-buttons-dark.png)
 
 > 截图来自 `test/fixtures/visual.html` 的**视觉 fixture**：真浏览器渲染，但主题变量是 DSH `ui-theme` 的近似值，用于展示布局与可读性，不是真机像素级截图。截图不随 npm 包发布（`files` 已排除 `test/`），此处走仓库 raw 链接。
 
@@ -73,6 +76,13 @@ marked.parse(text, { gfm: true })  →  DOMPurify.sanitize(html, 白名单)  →
 - 表格统一边框 + 斑马纹（用户侧、内嵌 HTML、助手原生表格）；助手表格的边框/内边距**不依赖 settled 标记**，流式期已是真实 `<table>` 就先应用，落定瞬间不再整表增高。
 - 宽表 `.md-table-wide` 的「破栏负 margin」在气泡内改为**气泡内横向滚动**（`overflow-x:auto`），不撑破页面宽度。
 
+### 代码复制按钮
+
+- **用户消息（插件自渲染容器，可以在容器内做后处理）**：`decorateUserCode` 把每个 `pre` 包进 `display:block;position:relative` 的容器、每个行内 `code` 包进 `display:inline;position:relative` 的 `span`；按钮绝对定位，因此**不改变行高、折行与代码块几何**。包裹层会让 `pre` 误中 `.dsh-md-user :first-child/:last-child` 的外边距归零规则，CSS 里显式按包裹前语义还原（首块无上 margin、末块无下 margin、中间 8px），所以包裹前后 `getBoundingClientRect` 一致。
+- **按钮不与正文抢位置**：行内按钮由 JS 在装饰时 / hover 时 / focus 时 / resize 时测量——同一行后面紧跟正文时放进气泡右内边距（与代码行垂直居中），否则紧贴代码右侧；键盘 Tab 到按钮时 `:focus-within` 显形。
+- **助手消息（上游 React 树，零侵入）**：不包裹、不加 class/tabindex，只用 body 浮动层 `position:fixed` + document 事件委托（`pointerover/out`、`focusin/out`、`scroll`、`resize`、`Escape`）定位到行内 `code` 旁；只处理 `[data-chat-flow-kind="assistant-step"]` 里的行内代码，跳过 `pre`/`code` 块、思考块、reasoning 分区、composer、用户消息与预览。代码块保留上游 `CodeBanner/CodeToolbar` 自带复制。
+- **复制与反馈**：点击读 `pre > code` / `code` 的 `textContent`（代码块只去掉 marked 渲染补的一个结尾换行），不含语言标签与按钮文字；`navigator.clipboard.writeText` 成功后按钮切换成「✓ 已复制」1.4s 后复位；剪贴板缺失 / 拒绝 / 同步抛错都只 `warn` 一次并保持按钮可再用。所有监听、定时器、浮层与用户消息里的按钮/包裹层都在 `dispose()` 里逐项移除，用户容器卸载后 DOM 恢复注入前形态。
+
 ### XSS 白名单
 
 - `ALLOWED_TAGS`：`a abbr b blockquote br caption code dd del details div dl dt em h1-h6 hr i img ins kbd li mark ol p pre q s samp small span strong sub summary sup table tbody td tfoot th thead tr u ul var wbr`。
@@ -105,9 +115,10 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 ```
 
 - `test/unit.test.mjs`：GFM 结构、管线顺序、白名单配置、URL 策略、apply/dispose、组件输出、bundle 形态。
-- `test/browser.test.mjs`：无头 Chrome（`DSH_CHROME_PATH` 可覆盖路径；找不到时跳过）加载 `test/fixtures/harness.html`，验证 32 条 XSS payload 零执行、**跨文本节点混合 HTML（details+summary+kbd+md 加粗）**替换与逐字还原、**流式态/落定态两种气泡**、**折叠思考/空 body 不出可见气泡但几何恒定**、**可见 reasoning 已显形**、**布局稳定化（无内容→有正文时 padding/border 不变、高度增量仅来自内容）**、气泡对比度（WCAG ≥4.5）、宽表滚动、行容器布局不被注入、工具卡/按钮负向回归，并生成浅/深色视觉截图。
+- `test/browser.test.mjs`：无头 Chrome（`DSH_CHROME_PATH` 可覆盖路径；找不到时跳过）加载 `test/fixtures/harness.html`，验证 32 条 XSS payload 零执行、**跨文本节点混合 HTML（details+summary+kbd+md 加粗）**替换与逐字还原、**流式态/落定态两种气泡**、**折叠思考/空 body 不出可见气泡但几何恒定**、**可见 reasoning 已显形**、**布局稳定化（无内容→有正文时 padding/border 不变、高度增量仅来自内容）**、气泡对比度（WCAG ≥4.5）、**代码复制按钮（用户行内/代码块、助手行内浮动层、复制内容、反馈时序、不遮挡正文、卸载还原）**、宽表滚动、行容器布局不被注入、工具卡/按钮负向回归，并生成浅/深色气泡与复制按钮截图。
 - `test/composer-format.test.mjs`：格式动作纯函数（包裹/取消、链接、行前缀 toggle、标题循环、空行/多行选区、引用卡片保护、坐标换算、执行器失败路径、中英文案）。
 - `test/composer-preview.test.mjs`：Write/Preview 的模式状态机（幂等/订阅/LRU/sessionId 键控）、几何测量与失败关闭、焦点动作、格式工具栏渲染（9 按钮 + aria-label/tooltip/内联 SVG + 右侧切换）、让位 padding 的快照与还原、插入/包裹/行前缀/标题/降级、两个槽组件的渲染输出（空态不残留、门禁、静默降级）、`apply` 的槽注册与卸载可逆。用手写 Hook 运行时跑**真实组件函数**。
+- `test/copy.test.mjs`：代码复制按钮的 DOM 桩单测（`test/fixtures/dom-stub.mjs` 极简元素树）——按钮创建/幂等包裹/逐字节还原、复制成功与反馈时序、Promise 拒绝/SDK 缺失/同步抛错静默降级、助手浮动层零侵入（结构快照不变）、代码块不注入、卸载摘监听与浮层。
 - `test/preview-browser.test.mjs`：无头 Chrome 加载 `test/fixtures/preview.html`（复刻 composer 语义锚点，**跑真实 client.js**：真 marked / 真 DOMPurify / 真组件 / 真 CSS，唯一替身是 React 与宿主草稿通道），逐条断言工具栏几何/键盘可达/插入/包裹/行前缀/标题循环/预览联动/发送/XSS/卸载，并校验 `test/artifacts/composer-toolbar-{light,dark,format,empty,attachments}.png` 与 `composer-preview-{light,dark,empty,short,attachments}.png`（截图是提交进仓库的证据，只在缺图或 `DSH_PREVIEW_SHOTS=1` 时重新生成，避免每次跑测试都改动被跟踪的二进制文件）。
 - `node scripts/build.mjs`：把 `vendor/marked.umd.cjs`、`vendor/purify.cjs.js` 与 `lib/markdown-session.cjs` 内联成 classic script `client.js`（浏览器官网只共享 11 个静态模块，loader 不解析 bare 包；只有 `react` 走宿主静态表）。
 
@@ -132,6 +143,7 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 - 输入框格式工具栏 / Write / Preview 的真机目视验收**尚未完成**（当前 profile 的 `dsh-markdown-session` 仍软链到主工作区，工单分支代码未装进运行中的 GUI）。现有证据是 `test/fixtures/preview.html` 的无头 Chrome 全量用例（23 条断言）+ 十张截图；请按「需人工手测的步骤」在真机过一遍。工具栏与预览面板的 `position:absolute` 依赖上游 composer 卡片不裁剪浮层（该锚点本就是上游 popover 的宿主），若真机出现裁剪需改为 portal；让位依赖 `[data-input-scroll]` 仍是编辑器滚动盒、附件容器仍在 overlay 之后与滚动盒之前（上游结构改名会触发「测不到盒子 → 静默关闭」）。
 - **无选区插入的是「空标记对」，不是占位文本**：上游 `InputActions` 只提供 `captureInsertion`（读选区）与 `insertText`（替换 revision 守卫过的区间），没有设置选区的 API（`SessionInput.focus()` 只恢复编辑器自己记住的 selection），所以「插入占位并选中占位」这条路走不通；改为插入 `**|**` / `*|*` / `` `|` `` / `[|](url)` 这类空标记对（GitHub 粗体按钮同款体验），光标就位、直接打字即可。代价：无选区插入是**两个撤销步骤**（撤销需按两次），且链接的 `(url)` 需要用户手动替换成真实地址。
 - `@` 引用卡片在草稿里占 1 个 detect 字符、在草稿文本里占整段 `clipboardText`；插件在两套坐标间换算，但**跨卡片选区**的行前缀/包裹会被拒绝（否则会替换掉卡片本体），只 warn 一次。
+- 代码复制按钮的真机目视验收**尚未完成**（同工具栏：运行中 profile 仍软链主工作区）。自动化证据是 DOM 桩单测 + 无头 Chrome E2E（含 66 条断言）与 `test/artifacts/copy-buttons-{light,dark}.png`；行内按钮的位置依赖真实布局测量，若真机气泡里有 `overflow:hidden` 裁剪或代码位于表格/引用等窄容器，按钮仍会贴在气泡右内边距（不会压字），但离代码可能较远。
 
 ## 第三方
 
