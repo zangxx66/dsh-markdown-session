@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>dsh-markdown-session 真实指针路径 fixture</title>
+<style>
+  /* 近似复刻 DSH 主题变量与用户/助手消息最小结构；供 CDP 真实鼠标路径测试。 */
+  :root {
+    --dsh-chat-content-width: 748px;
+    --dsh-content-font-size: 14px;
+    --dsh-content-font-delta: 0px;
+    --dsw-radius-xl: 20px;
+    --dsw-radius-md: 8px;
+    --dsw-radius-sm: 4px;
+    --ds-font-family-code: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --dsw-alias-bg-base: rgb(255, 255, 255);
+    --dsw-alias-label-primary: rgb(15, 17, 21);
+    --dsw-alias-label-secondary: rgb(97, 102, 107);
+    --dsw-alias-markdown-code-block: rgb(249, 250, 251);
+    --dsw-alias-markdown-inline-code: rgb(250, 250, 250);
+    --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
+    --dsw-alias-border-l2: rgba(0, 0, 0, 0.1);
+    --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
+    --dsw-specific-bubble: rgb(237, 243, 254);
+  }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--dsw-alias-bg-base);
+    color: var(--dsw-alias-label-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: var(--dsh-content-font-size);
+    line-height: 22px;
+    padding: 24px 0;
+  }
+  .page { max-width: 760px; margin: 0 auto; padding: 0 16px; }
+  .case { margin: 14px 0 24px; }
+  [data-chat-flow-kind="user"] { display: block; }
+  [data-chat-flow-kind="user"] > div { display: flex; flex-direction: column; align-items: flex-end; width: 100%; }
+  [data-chat-flow-kind="user"] [data-message-bubble] { max-width: min(calc(var(--dsh-chat-content-width) * 0.72), 82%); }
+  [data-message-bubble] {
+    background: var(--dsw-specific-bubble);
+    border-radius: var(--dsw-radius-xl);
+    max-width: 100%;
+    padding: 10px 16px;
+    color: var(--dsw-alias-label-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  [data-chat-flow-kind="assistant-step"] { display: flex; flex-direction: column; }
+  [data-slot] { display: contents; }
+  .assist-root { display: flex; flex-direction: column; }
+  .assist-body { display: flex; flex-direction: column; gap: 16px; }
+  .markdown { overflow-wrap: anywhere; min-width: 0; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div id="stage"></div>
+</div>
+<script>
+  window.__ModuleLoader__ = { load(registration) { window.__registration = registration } }
+  window.__clipboard = []
+</script>
+<script src="../../client.js"></script>
+<script>
+  (function () {
+    'use strict'
+    var plugin = window.__registration.factory(function (specifier) {
+      if (specifier === 'react') {
+        return {
+          createElement: function (type, props) { return { type: type, props: props || {} } },
+          useMemo: function (factory) { return factory() },
+          useRef: function (value) { return { current: value } },
+          useState: function (value) { return [value, function () {}] },
+          useEffect: function () {},
+        }
+      }
+      throw new Error('未声明的 require: ' + specifier)
+    })
+    var api = plugin.__test
+    plugin.apply({
+      slots: {
+        inject: function (name, callback) { return callback() },
+        register: function () { return function () {} },
+      },
+      effect: function (callback) { return callback() },
+      get: function () { return undefined },
+    })
+
+    try {
+      Object.defineProperty(window.navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: function (text) {
+            window.__clipboard.push(String(text))
+            return Promise.resolve()
+          },
+        },
+      })
+    } catch (error) { /* 已有不可重定义的 clipboard 时忽略（CDP 测试默认走桩） */ }
+
+    var stage = document.getElementById('stage')
+
+    function userCase(id, markdown) {
+      var holder = document.createElement('div')
+      holder.className = 'case'
+      holder.id = id
+      var flow = document.createElement('div')
+      flow.setAttribute('data-chat-flow-kind', 'user')
+      var column = document.createElement('div')
+      var bubble = document.createElement('div')
+      bubble.setAttribute('data-message-bubble', '')
+      var body = document.createElement('div')
+      body.setAttribute('data-dsh-md', 'user')
+      body.className = 'dsh-md-user'
+      body.innerHTML = api.renderUserMarkdown(markdown)
+      bubble.appendChild(body)
+      column.appendChild(bubble)
+      flow.appendChild(column)
+      holder.appendChild(flow)
+      stage.appendChild(holder)
+      return { holder: holder, body: body }
+    }
+
+    var midLine = userCase('case-midline', '前面是说明文字 `npm run build` 后面还有一段很长的正文内容，用来把气泡撑得更宽，从而让复制按钮离行内代码更远，验证真实指针路径。')
+    api.decorateUserCode(midLine.body)
+
+    var lineEnd = userCase('case-lineend', '行尾代码 `dsh-graph`')
+    api.decorateUserCode(lineEnd.body)
+
+    var assistantHolder = document.createElement('div')
+    assistantHolder.className = 'case'
+    assistantHolder.id = 'case-assistant'
+    var flow = document.createElement('div')
+    flow.setAttribute('data-chat-flow-kind', 'assistant-step')
+    var anchor = document.createElement('div')
+    anchor.setAttribute('data-slot', 'conversation.chat.node')
+    var root = document.createElement('div')
+    root.className = 'assist-root'
+    var body = document.createElement('div')
+    body.className = 'assist-body'
+    var markdown = document.createElement('div')
+    markdown.className = 'markdown'
+    markdown.setAttribute('data-text-interaction-source', '')
+    markdown.innerHTML = api.renderUserMarkdown('助手行内代码 `assistant-code` 与后面的正文。')
+    body.appendChild(markdown)
+    root.appendChild(body)
+    anchor.appendChild(root)
+    flow.appendChild(anchor)
+    assistantHolder.appendChild(flow)
+    stage.appendChild(assistantHolder)
+
+    function rectOf(node) {
+      var rect = node.getBoundingClientRect()
+      return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+    }
+
+    /**
+     * CDP 测试读取：代码中心、按钮中心、按钮可见性、剪贴板调用。
+     * key: 'midline' | 'lineend' | 'assistant'
+     */
+    window.__pointerInfo = function (key) {
+      var holder = document.getElementById(key === 'assistant' ? 'case-assistant' : 'case-' + key)
+      var code = holder.querySelector('code')
+      var button = key === 'assistant'
+        ? document.querySelector('[data-dsh-md-copy-layer] [data-dsh-md-copy="floating"]')
+        : holder.querySelector('[data-dsh-md-copy="inline"]')
+      var layer = document.querySelector('[data-dsh-md-copy-layer]')
+      var visible = key === 'assistant'
+        ? layer.getAttribute('data-visible') === '1'
+        : button.getAttribute('data-shown') === '1'
+      var codeRect = rectOf(code)
+      var buttonRect = rectOf(button)
+      return {
+        codeRect: codeRect,
+        buttonRect: buttonRect,
+        codeCenter: { x: (codeRect.left + codeRect.right) / 2, y: (codeRect.top + codeRect.bottom) / 2 },
+        buttonCenter: { x: (buttonRect.left + buttonRect.right) / 2, y: (buttonRect.top + buttonRect.bottom) / 2 },
+        visible: visible,
+        opacity: window.getComputedStyle(button).opacity,
+        hit: (function () {
+          var node = document.elementFromPoint(
+            (buttonRect.left + buttonRect.right) / 2,
+            (buttonRect.top + buttonRect.bottom) / 2,
+          )
+          return node !== null && (node === button || button.contains(node))
+        }()),
+        clipboard: window.__clipboard.slice(),
+        tabindex: button.getAttribute('tabindex'),
+      }
+    }
+
+    window.__blurFloating = function () {
+      var button = document.querySelector('[data-dsh-md-copy-layer] [data-dsh-md-copy="floating"]')
+      button.blur()
+    }
+
+    window.__focusFloating = function () {
+      var button = document.querySelector('[data-dsh-md-copy-layer] [data-dsh-md-copy="floating"]')
+      button.focus()
+      return button.getAttribute('aria-label')
+    }
+
+    window.__ready = true
+  }())
+</script>
+</body>
+</html>

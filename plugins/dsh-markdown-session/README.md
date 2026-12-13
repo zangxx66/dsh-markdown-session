@@ -7,7 +7,7 @@ DSH Web GUI 的会话 Markdown 渲染插件（客户端增强，单包双半边�
 - **XSS 防护**：所有消息内容视为不可信。DOMPurify 强白名单（标签 + 属性 + URI 正则 + `afterSanitizeAttributes` 钩子），没有 sanitizer 时失败关闭。
 - **聊天气泡**：用户右对齐（沿用上游 `.userRow` 结构）、助手左对齐；气泡锚在消息根，**流式与历史中间 step 同样有气泡**（不依赖 settled 才有的属性）；浅/深色都使用 DSH 主题变量。
 - **输入框 Markdown 格式工具栏 + Write / Preview**：composer 编辑器上方一行 GitHub 评论框同款格式工具栏（标题/粗体/斜体/行内代码/引用/链接/无序/有序/任务列表，内联 SVG + aria-label + tooltip），右侧是 Write / Preview 分段切换；点击按钮通过宿主 `inputActions.insertText` 在选区/光标处写入 Markdown（包裹、行前缀 toggle、标题循环），Preview 用**与消息渲染完全相同的管线**（marked GFM → DOMPurify 强白名单）把当前草稿渲染成只读预览。两个模式共用同一份草稿（切换往返逐字符不丢、不触发发送、不改草稿）。
-- **代码复制按钮**：用户消息的围栏代码块（右上角）与行内代码（气泡右内边距、与代码同一行高）都有复制按钮；助手消息只给行内代码加复制入口（body 浮动层 + 事件委托，**不改写上游 React 节点**），代码块保留上游自带按钮。按钮只在 hover / 键盘聚焦时显形，复制成功后短暂显示「已复制」；剪贴板不可用时静默降级。
+- **代码复制按钮**：用户消息的围栏代码块（右上角）与行内代码（行尾留白或紧贴代码右侧、与代码同一行高）都有复制按钮；助手消息只给行内代码加复制入口（body 浮动层 + 事件委托，**不改写上游 React 节点**），代码块保留上游自带按钮。按钮只在 hover / 键盘聚焦时显形；复制成功后按钮换成 ✓（读屏播报「已复制」），1.4s 后复位。剪贴板 API 不可用时回退 `execCommand('copy')`，再失败才静默降级。
 - **可逆卸载**：禁用插件后移除样式、根属性、MutationObserver，并把已替换的 HTML 还原成字面文本。
 
 ![浅色](https://raw.githubusercontent.com/zangxx66/dsh-markdown-session/master/plugins/dsh-markdown-session/test/artifacts/bubbles-light.png)
@@ -79,9 +79,12 @@ marked.parse(text, { gfm: true })  →  DOMPurify.sanitize(html, 白名单)  →
 ### 代码复制按钮
 
 - **用户消息（插件自渲染容器，可以在容器内做后处理）**：`decorateUserCode` 把每个 `pre` 包进 `display:block;position:relative` 的容器、每个行内 `code` 包进 `display:inline;position:relative` 的 `span`；按钮绝对定位，因此**不改变行高、折行与代码块几何**。包裹层会让 `pre` 误中 `.dsh-md-user :first-child/:last-child` 的外边距归零规则，CSS 里显式按包裹前语义还原（首块无上 margin、末块无下 margin、中间 8px），所以包裹前后 `getBoundingClientRect` 一致。
-- **按钮不与正文抢位置**：行内按钮由 JS 在装饰时 / hover 时 / focus 时 / resize 时测量——同一行后面紧跟正文时放进气泡右内边距（与代码行垂直居中），否则紧贴代码右侧；键盘 Tab 到按钮时 `:focus-within` 显形。
+- **按钮不与正文抢位置**：行内按钮由 JS 在装饰时 / hover 时 / focus 时 / resize 时测量——同一行后面**紧跟真实正文**时放进气泡右内边距（与代码行垂直居中），否则紧贴代码右侧（插件自己注入的按钮/包裹层不算「后随内容」）；键盘 Tab 到按钮时 `:focus-within` 显形。
+- **真实鼠标可达**：按钮可能离代码几百 px（气泡右内边距），只靠延迟隐藏必然走不到。这里记录「代码 → 按钮」的指针走廊，`pointermove` 在走廊内持续取消隐藏；真实鼠标从代码沿路径移到按钮期间按钮全程可见。CDP 用 `Input.dispatchMouseEvent` 按 ≥20 步 / 每步 16-28ms 验证三种布局，并在按钮中心真实按下/抬起完成复制。
+- **已复制不撑宽**：反馈态保持 16×18，只把图标换成 ✓；「已复制」文字放进视觉隐藏的 `aria-live` 区域（读屏播报），因此反馈期间不会横向压住后随正文。
 - **助手消息（上游 React 树，零侵入）**：不包裹、不加 class/tabindex，只用 body 浮动层 `position:fixed` + document 事件委托（`pointerover/out`、`focusin/out`、`scroll`、`resize`、`Escape`）定位到行内 `code` 旁；只处理 `[data-chat-flow-kind="assistant-step"]` 里的行内代码，跳过 `pre`/`code` 块、思考块、reasoning 分区、composer、用户消息与预览。代码块保留上游 `CodeBanner/CodeToolbar` 自带复制。
-- **复制与反馈**：点击读 `pre > code` / `code` 的 `textContent`（代码块只去掉 marked 渲染补的一个结尾换行），不含语言标签与按钮文字；`navigator.clipboard.writeText` 成功后按钮切换成「✓ 已复制」1.4s 后复位；剪贴板缺失 / 拒绝 / 同步抛错都只 `warn` 一次并保持按钮可再用。所有监听、定时器、浮层与用户消息里的按钮/包裹层都在 `dispose()` 里逐项移除，用户容器卸载后 DOM 恢复注入前形态。
+- **复制与反馈**：点击读 `pre > code` / `code` 的 `textContent`（代码块只去掉 marked 渲染补的一个结尾换行），不含语言标签与按钮文字；`navigator.clipboard.writeText` 成功后按钮换成 ✓ 并播报「已复制」，1.4s 后复位。非安全上下文（例如 `http://192.168.x.x:3080`）没有 `navigator.clipboard`、或 API 被拒绝/同步抛错时，回退到临时 textarea + `document.execCommand('copy')`，并还原原选区/焦点；回退也失败才 `warn` 一次并保持按钮可再用。所有监听、定时器、浮层与用户消息里的按钮/包裹层都在 `dispose()` 里逐项移除，用户容器卸载后 DOM 恢复注入前形态。
+- **助手消息键盘入口**：助手行内代码本身不可聚焦（零侵入），浮动复制按钮 `tabindex=0` 进入 tab 序：Tab 聚焦后自动定位到当前/视口内第一段助手行内代码，←/→（或 ↑/↓）在行内代码之间循环，Enter/Space 复制，Esc 收起；`aria-label` 带当前代码片段。
 
 ### XSS 白名单
 
@@ -119,6 +122,7 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 - `test/composer-format.test.mjs`：格式动作纯函数（包裹/取消、链接、行前缀 toggle、标题循环、空行/多行选区、引用卡片保护、坐标换算、执行器失败路径、中英文案）。
 - `test/composer-preview.test.mjs`：Write/Preview 的模式状态机（幂等/订阅/LRU/sessionId 键控）、几何测量与失败关闭、焦点动作、格式工具栏渲染（9 按钮 + aria-label/tooltip/内联 SVG + 右侧切换）、让位 padding 的快照与还原、插入/包裹/行前缀/标题/降级、两个槽组件的渲染输出（空态不残留、门禁、静默降级）、`apply` 的槽注册与卸载可逆。用手写 Hook 运行时跑**真实组件函数**。
 - `test/copy.test.mjs`：代码复制按钮的 DOM 桩单测（`test/fixtures/dom-stub.mjs` 极简元素树）——按钮创建/幂等包裹/逐字节还原、复制成功与反馈时序、Promise 拒绝/SDK 缺失/同步抛错静默降级、助手浮动层零侵入（结构快照不变）、代码块不注入、卸载摘监听与浮层。
+- `test/pointer.test.mjs`：无头 Chrome + CDP 真实指针路径——`Input.dispatchMouseEvent` 按 ≥20 步、每步 16-28ms 从代码中心移动到按钮中心，逐步断言按钮可见，最后真实按下/抬起完成复制；覆盖「代码后有正文」「行尾代码」「助手浮动层」三种布局，并验证浮动按钮 Tab 聚焦 + Enter 复制。
 - `test/preview-browser.test.mjs`：无头 Chrome 加载 `test/fixtures/preview.html`（复刻 composer 语义锚点，**跑真实 client.js**：真 marked / 真 DOMPurify / 真组件 / 真 CSS，唯一替身是 React 与宿主草稿通道），逐条断言工具栏几何/键盘可达/插入/包裹/行前缀/标题循环/预览联动/发送/XSS/卸载，并校验 `test/artifacts/composer-toolbar-{light,dark,format,empty,attachments}.png` 与 `composer-preview-{light,dark,empty,short,attachments}.png`（截图是提交进仓库的证据，只在缺图或 `DSH_PREVIEW_SHOTS=1` 时重新生成，避免每次跑测试都改动被跟踪的二进制文件）。
 - `node scripts/build.mjs`：把 `vendor/marked.umd.cjs`、`vendor/purify.cjs.js` 与 `lib/markdown-session.cjs` 内联成 classic script `client.js`（浏览器官网只共享 11 个静态模块，loader 不解析 bare 包；只有 `react` 走宿主静态表）。
 
@@ -133,6 +137,10 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 7. **只输入一行**再切 Preview：正文仍可见（不是只剩头部）；面板底部不越过编辑器盒子、不压发送按钮。
 8. Preview 状态下点发送：提交的仍是原始 Markdown（消息气泡里按 Markdown 渲染）。
 9. 禁用插件后刷新：工具栏 / 让位 padding / 附件条 padding 全部消失，输入框区域与原生完全一致。
+10. 用户消息里的行内代码 hover：复制按钮出现（代码后紧跟正文时在气泡右留白，行尾代码则紧贴代码右侧）；鼠标从代码移向按钮期间按钮保持可见，点击后按钮变 ✓，剪贴板内容等于该段代码原文。
+11. 用户消息里的围栏代码块 hover：右上角出现复制按钮，点击复制原文（不含语言标签），1.4s 内显示 ✓ 后复位。
+12. 助手消息行内代码 hover：body 浮动按钮出现；Tab 可聚焦该按钮，方向键切换助手行内代码，Enter 复制；助手代码块仍只有上游自带复制按钮。
+13. 在非安全上下文（如 `http://192.168.x.x:3080`）验证复制：无 `navigator.clipboard` 时应走 `execCommand` 回退并成功。
 
 ### 已知限制
 
@@ -143,7 +151,7 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 - 输入框格式工具栏 / Write / Preview 的真机目视验收**尚未完成**（当前 profile 的 `dsh-markdown-session` 仍软链到主工作区，工单分支代码未装进运行中的 GUI）。现有证据是 `test/fixtures/preview.html` 的无头 Chrome 全量用例（23 条断言）+ 十张截图；请按「需人工手测的步骤」在真机过一遍。工具栏与预览面板的 `position:absolute` 依赖上游 composer 卡片不裁剪浮层（该锚点本就是上游 popover 的宿主），若真机出现裁剪需改为 portal；让位依赖 `[data-input-scroll]` 仍是编辑器滚动盒、附件容器仍在 overlay 之后与滚动盒之前（上游结构改名会触发「测不到盒子 → 静默关闭」）。
 - **无选区插入的是「空标记对」，不是占位文本**：上游 `InputActions` 只提供 `captureInsertion`（读选区）与 `insertText`（替换 revision 守卫过的区间），没有设置选区的 API（`SessionInput.focus()` 只恢复编辑器自己记住的 selection），所以「插入占位并选中占位」这条路走不通；改为插入 `**|**` / `*|*` / `` `|` `` / `[|](url)` 这类空标记对（GitHub 粗体按钮同款体验），光标就位、直接打字即可。代价：无选区插入是**两个撤销步骤**（撤销需按两次），且链接的 `(url)` 需要用户手动替换成真实地址。
 - `@` 引用卡片在草稿里占 1 个 detect 字符、在草稿文本里占整段 `clipboardText`；插件在两套坐标间换算，但**跨卡片选区**的行前缀/包裹会被拒绝（否则会替换掉卡片本体），只 warn 一次。
-- 代码复制按钮的真机目视验收**尚未完成**（同工具栏：运行中 profile 仍软链主工作区）。自动化证据是 DOM 桩单测 + 无头 Chrome E2E（含 66 条断言）与 `test/artifacts/copy-buttons-{light,dark}.png`；行内按钮的位置依赖真实布局测量，若真机气泡里有 `overflow:hidden` 裁剪或代码位于表格/引用等窄容器，按钮仍会贴在气泡右内边距（不会压字），但离代码可能较远。
+- 代码复制按钮的真机目视验收**尚未完成**（同工具栏：运行中 profile 仍软链主工作区）。自动化证据是 DOM 桩单测 + 无头 Chrome E2E（含 70 条断言）+ CDP 真实指针路径与 `test/artifacts/copy-buttons-{light,dark}.png`；行内按钮的位置依赖真实布局测量，若真机气泡里有 `overflow:hidden` 裁剪或代码位于表格/引用等窄容器，按钮仍会贴在气泡右内边距（不会压字，且走廊保证指针可达）。
 
 ## 第三方
 

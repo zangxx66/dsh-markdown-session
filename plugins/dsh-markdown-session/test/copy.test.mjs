@@ -152,6 +152,19 @@ function buildAssistantRow(document) {
   return { row, markdown, paragraph, inline, pre, blockCode }
 }
 
+function buildAssistantCodeRow(document, text, top) {
+  const row = element(document, 'div', { 'data-chat-flow-kind': 'assistant-step' })
+  const markdown = element(document, 'div', { 'data-text-interaction-source': '' })
+  const paragraph = element(document, 'p')
+  const code = element(document, 'code', null, text)
+  paragraph.appendChild(code)
+  markdown.appendChild(paragraph)
+  row.appendChild(markdown)
+  document.body.appendChild(row)
+  code.setRect({ left: 100, top, width: 120, height: 18 })
+  return code
+}
+
 function layerOf(document) {
   return document.querySelector('[data-dsh-md-copy-layer]')
 }
@@ -289,6 +302,75 @@ test('用户消息：hover 显形后指针能移到远处按钮上，离开后�
   assert.equal(button.hasAttribute('data-shown'), false, '离开后按钮未隐藏')
 })
 
+test('用户消息：指针沿代码→按钮走廊分步移动时保持可见（真实鼠标路径）', () => {
+  const { session, document, timers } = bootstrap()
+  const { root, inline } = buildUserRoot(document)
+  session.decorateUserCode(root)
+  const wrapper = inline.parentNode
+  const button = root.querySelector('[data-dsh-md-copy="inline"]')
+  // 模拟真实布局：代码在 x=100..220，按钮在气泡右侧 x=700..716（同一行）。
+  inline.setRect({ left: 100, top: 50, width: 120, height: 18 })
+  wrapper.setRect({ left: 100, top: 50, width: 120, height: 18 })
+  button.setRect({ left: 700, top: 50, width: 16, height: 18 })
+
+  document.fire('pointerover', { target: inline, relatedTarget: null })
+  assert.equal(button.getAttribute('data-shown'), '1')
+  // 离开代码时先安排隐藏，但沿路径的 pointermove 应持续取消隐藏。
+  document.fire('pointerout', { target: inline, relatedTarget: document.body })
+  assert.equal(timers.pendingCount(), 1)
+  for (let x = 130; x <= 700; x += 20) {
+    document.fire('pointermove', { target: document.body, clientX: x, clientY: 59 })
+  }
+  assert.equal(timers.pendingCount(), 0, '走廊内的 pointermove 未取消隐藏计时')
+  assert.equal(button.getAttribute('data-shown'), '1')
+  timers.runAll()
+  assert.equal(button.getAttribute('data-shown'), '1', '沿路径移动时按钮被隐藏')
+})
+
+test('nextInlineContentRect 只把真实正文当后随内容（跳过插件注入的按钮/包裹层）', () => {
+  const { session, document } = bootstrap()
+  document._rangeRect = { left: 240, top: 50, right: 260, bottom: 68, width: 20, height: 18 }
+  document.createRange = () => ({
+    setStart() {},
+    setEnd() {},
+    getBoundingClientRect() { return document._rangeRect },
+    cloneRange() { return this },
+  })
+
+  const p = element(document, 'p')
+  p.appendChild(document.createTextNode('前 '))
+  const code = element(document, 'code', null, 'x')
+  p.appendChild(code)
+  p.appendChild(document.createTextNode(' 后随正文'))
+  const root = element(document, 'div', { 'data-dsh-md': 'user' })
+  root.appendChild(p)
+  document.body.appendChild(root)
+  session.decorateUserCode(root)
+  // 把注入按钮摆到与代码同一行：若实现不跳过它，就会被当成「后随内容」。
+  code.setRect({ left: 100, top: 50, width: 100, height: 18 })
+  code.parentNode.setRect({ left: 100, top: 50, width: 100, height: 18 })
+  const button = root.querySelector('[data-dsh-md-copy="inline"]')
+  button.setRect({ left: 203, top: 50, width: 16, height: 18 })
+
+  const follower = session.nextInlineContentRect(code)
+  assert(follower !== null, '没有识别到真实后随正文')
+  assert.equal(Math.round(follower.left), 240, '把注入按钮当成了后随内容')
+
+  // 行尾（后面没有正文）：不能把按钮自身当内容，应返回 null。
+  const tailParagraph = element(document, 'p')
+  tailParagraph.appendChild(document.createTextNode('行尾 '))
+  const tailCode = element(document, 'code', null, 'y')
+  tailParagraph.appendChild(tailCode)
+  const tailRoot = element(document, 'div', { 'data-dsh-md': 'user' })
+  tailRoot.appendChild(tailParagraph)
+  document.body.appendChild(tailRoot)
+  session.decorateUserCode(tailRoot)
+  tailCode.setRect({ left: 100, top: 300, width: 60, height: 18 })
+  tailCode.parentNode.setRect({ left: 100, top: 300, width: 60, height: 18 })
+  tailRoot.querySelector('[data-dsh-md-copy="inline"]').setRect({ left: 163, top: 300, width: 16, height: 18 })
+  assert.equal(session.nextInlineContentRect(tailCode), null, '行尾代码把注入按钮当成了后随内容')
+})
+
 /* ------------------------------------------------------------------ */
 /* 用户消息：失败与降级                                                  */
 /* ------------------------------------------------------------------ */
@@ -308,14 +390,15 @@ test('复制失败（Promise reject）静默降级：不显示已完成、无未
   assert.ok(window.document.warnings.some((message) => message.includes('复制到剪贴板失败')), '缺少一次静默告警')
 })
 
-test('剪贴板 API 缺失 / 同步抛错：静默降级不抛异常，按钮状态不变', () => {
+test('剪贴板 API 缺失 / 同步抛错：静默降级不抛异常，按钮状态不变', async () => {
   const missing = bootstrap({ clipboard: null })
   const missingRoot = buildUserRoot(missing.document)
   missing.session.decorateUserCode(missingRoot.root)
   const missingButton = missingRoot.root.querySelector('[data-dsh-md-copy="inline"]')
   assert.doesNotThrow(() => fireClick(missing.document, missingButton))
+  await flushMicrotasks()
   assert.equal(missingButton.hasAttribute('data-copied'), false)
-  assert.ok(missing.window.document.warnings.some((message) => message.includes('剪贴板 API 不可用')))
+  assert.ok(missing.window.document.warnings.some((message) => message.includes('复制到剪贴板失败')))
 
   const throwing = bootstrap({
     clipboard: { writeText() { throw new Error('sync boom') } },
@@ -324,8 +407,57 @@ test('剪贴板 API 缺失 / 同步抛错：静默降级不抛异常，按钮状
   throwing.session.decorateUserCode(throwingRoot.root)
   const throwingButton = throwingRoot.root.querySelector('[data-dsh-md-copy="inline"]')
   assert.doesNotThrow(() => fireClick(throwing.document, throwingButton))
+  await flushMicrotasks()
   assert.equal(throwingButton.hasAttribute('data-copied'), false)
   assert.equal(throwing.timers.pendingCount(), 0)
+})
+
+test('剪贴板 API 缺失时回退 execCommand 成功：复制原文并反馈，临时 textarea 清理', async () => {
+  const { session, document, timers } = bootstrap({ clipboard: null })
+  const captured = []
+  document.execCommand = () => {
+    const textarea = document.querySelector('textarea')
+    captured.push(textarea === null ? null : textarea.value)
+    return true
+  }
+  const { root } = buildUserRoot(document)
+  session.decorateUserCode(root)
+  const button = root.querySelector('[data-dsh-md-copy="inline"]')
+
+  fireClick(document, button)
+  await flushMicrotasks()
+  assert.deepEqual(captured, ['npm run build'], '回退路径复制的不是代码原文')
+  assert.equal(button.getAttribute('data-copied'), '1', '回退成功后缺少已复制反馈')
+  assert.equal(document.querySelector('textarea'), null, '临时 textarea 未移除')
+  assert.equal(timers.pendingCount(), 1)
+  timers.runAll()
+  assert.equal(button.hasAttribute('data-copied'), false)
+})
+
+test('Clipboard API 拒绝时回退 execCommand 成功；回退也失败则静默且按钮不卡死', async () => {
+  const denying = bootstrap({
+    clipboard: { writeText() { return Promise.reject(new Error('denied')) } },
+  })
+  denying.document.execCommand = () => true
+  const denyingRoot = buildUserRoot(denying.document)
+  denying.session.decorateUserCode(denyingRoot.root)
+  const denyingButton = denyingRoot.root.querySelector('[data-dsh-md-copy="inline"]')
+  fireClick(denying.document, denyingButton)
+  await flushMicrotasks()
+  assert.equal(denyingButton.getAttribute('data-copied'), '1', '被拒后未走 execCommand 回退')
+  assert.equal(denying.timers.pendingCount(), 1)
+
+  const failing = bootstrap({ clipboard: null })
+  failing.document.execCommand = () => false
+  const failingRoot = buildUserRoot(failing.document)
+  failing.session.decorateUserCode(failingRoot.root)
+  const failingButton = failingRoot.root.querySelector('[data-dsh-md-copy="inline"]')
+  await flushMicrotasks()
+  assert.doesNotThrow(() => fireClick(failing.document, failingButton))
+  await flushMicrotasks()
+  assert.equal(failingButton.hasAttribute('data-copied'), false)
+  assert.equal(failing.timers.pendingCount(), 0, '回退失败时不应留下计时器')
+  assert.equal(failing.document.querySelector('textarea'), null, '回退失败后临时 textarea 未移除')
 })
 
 /* ------------------------------------------------------------------ */
@@ -345,7 +477,7 @@ test('助手消息：行内代码显示浮动复制按钮，复制原文且不�
   assert.equal(layer.getAttribute('aria-hidden'), 'false')
 
   const floatingButton = layer.querySelector('[data-dsh-md-copy="floating"]')
-  assert.equal(floatingButton.getAttribute('tabindex'), '-1', '浮动按钮不应进入 tab 序')
+  assert.equal(floatingButton.getAttribute('tabindex'), '0', '浮动按钮必须进入 tab 序（助手行内代码的键盘入口）')
 
   fireClick(document, floatingButton)
   await flushMicrotasks()
@@ -405,6 +537,31 @@ test('助手消息：键盘 focusin 也能显形浮动按钮，Escape 收起', (
   assert.equal(layer.getAttribute('data-visible'), '0', 'Escape 未收起')
 })
 
+test('助手消息：浮动按钮是真实 Tab 入口，聚焦显形、方向键切换目标、Enter 复制', async () => {
+  const { document, timers, writes } = bootstrap()
+  buildAssistantCodeRow(document, 'first-code', 100)
+  buildAssistantCodeRow(document, 'second-code', 200)
+  const layer = layerOf(document)
+  const button = layer.querySelector('[data-dsh-md-copy="floating"]')
+
+  assert.equal(button.getAttribute('tabindex'), '0', '浮动按钮必须是 Tab 可达入口')
+  document.fire('focusin', { target: button, relatedTarget: null })
+  assert.equal(layer.getAttribute('data-visible'), '1', 'Tab 聚焦后浮动按钮未显形')
+  assert.ok(button.getAttribute('aria-label').includes('first-code'), '聚焦后未定位到第一段代码：' + button.getAttribute('aria-label'))
+
+  document.fire('keydown', { target: button, key: 'ArrowRight' })
+  assert.ok(button.getAttribute('aria-label').includes('second-code'), '方向键未切换目标：' + button.getAttribute('aria-label'))
+
+  fireClick(document, button)
+  await flushMicrotasks()
+  assert.deepEqual(writes, ['second-code'], '键盘入口复制了错误的目标')
+  assert.equal(button.getAttribute('data-copied'), '1')
+
+  document.fire('focusout', { target: button, relatedTarget: document.body })
+  timers.runAll()
+  assert.equal(layer.getAttribute('data-visible'), '0', '失焦后浮动按钮未隐藏')
+})
+
 test('失败降级同样适用于助手消息的浮动按钮', async () => {
   const { document, timers } = bootstrap({
     clipboard: { writeText() { return Promise.reject(new Error('denied')) } },
@@ -460,5 +617,9 @@ test('样式：hover / focus-within 显形、浮动层 fixed、按钮不参与�
   assert.ok(css.includes('[data-dsh-md-copy-layer]{position:fixed'), '浮动层必须 fixed 定位')
   assert.ok(css.includes('user-select:none'), '按钮必须不参与文本选择')
   assert.ok(css.includes('[data-dsh-md-copy][data-copied="1"]'), '缺少已复制态样式')
+  assert.ok(css.includes('clip-path:inset(50%)'), '已复制文字应视觉隐藏、只留 aria-live 播报')
+  assert.equal(css.includes('padding:0 6px'), false, '反馈态不得撑宽按钮（会压后随正文）')
+  assert.equal(css.includes('min-width:20px'), false, '反馈态不得改变按钮尺寸')
+  assert.ok(css.includes('[data-dsh-md-copy-layer]:focus-within'), '浮动层缺少键盘聚焦显形规则')
   assert.equal(/(^|[;{])\s*transform\s*:/.test(css), false, '不得设置 transform')
 })

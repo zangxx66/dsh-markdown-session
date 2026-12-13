@@ -41,6 +41,16 @@
     return new Promise(function (resolve) { setTimeout(resolve, ms) })
   }
 
+  /** 轮询等待条件成立（避免固定 sleep 在慢机器/虚拟时间下抖动）。 */
+  async function waitFor(predicate, timeout) {
+    var deadline = Date.now() + (timeout || 1500)
+    while (Date.now() < deadline) {
+      if (predicate()) return true
+      await wait(20)
+    }
+    return predicate()
+  }
+
   /** 注入剪贴板桩（headless 下 navigator.clipboard 需要权限，这里直接记录调用）。 */
   function stubClipboard() {
     var calls = []
@@ -54,6 +64,31 @@
       },
     })
     return calls
+  }
+
+  /** 收集根节点内所有可见文字矩形（跳过复制按钮自身的隐藏文案）。 */
+  function textRectsWithin(root) {
+    var rects = []
+    if (root === null || root === undefined) return rects
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null)
+    var node
+    while ((node = walker.nextNode()) !== null) {
+      if (!/\S/.test(node.nodeValue || '')) continue
+      var parent = node.parentElement
+      if (parent !== null && parent.closest('[data-dsh-md-copy]') !== null) continue
+      var range = document.createRange()
+      range.selectNodeContents(node)
+      var list = range.getClientRects()
+      for (var index = 0; index < list.length; index++) rects.push(list[index])
+    }
+    return rects
+  }
+
+  function rectsOverlap(first, second) {
+    return first.left < second.right - 0.5
+      && first.right > second.left + 0.5
+      && first.top < second.bottom - 0.5
+      && first.bottom > second.top + 0.5
   }
 
   function el(tag, attrs, text) {
@@ -696,11 +731,9 @@
       await wait(80)
       assertEqual(calls[calls.length - 1], 'npm run build', '悬停路径复制的不是行内代码原文')
       button.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
-      await wait(520)
-      assertEqual(button.hasAttribute('data-shown'), false, '指针离开后按钮未隐藏')
+      assert(await waitFor(function () { return !button.hasAttribute('data-shown') }, 2000), '指针离开后按钮未隐藏')
       // 已复制反馈仍在 1.4s 内显示，反馈结束后按钮回到隐藏态。
-      await wait(1000)
-      assertEqual(window.getComputedStyle(button).opacity, '0', '反馈结束后按钮未隐藏')
+      assert(await waitFor(function () { return window.getComputedStyle(button).opacity === '0' }, 2500), '反馈结束后按钮未隐藏')
     })
 
     await check('copy/用户消息：点击复制原文、显示已复制反馈且不干扰文本选择', async function () {
@@ -725,8 +758,7 @@
       assertEqual(button.querySelector('[data-dsh-md-copy-text]').textContent, '已复制')
       assertEqual(window.getComputedStyle(button.querySelector('[data-dsh-md-copy-text]')).display !== 'none', true, '已复制文案不可见')
 
-      await wait(1600)
-      assertEqual(button.hasAttribute('data-copied'), false, '已复制反馈未复位')
+      assert(await waitFor(function () { return !button.hasAttribute('data-copied') }, 2500), '已复制反馈未复位')
       selection.removeAllRanges()
     })
 
@@ -739,6 +771,122 @@
       // 反馈结束后不应影响代码块布局
       var pre = copyUserContainer.querySelector('pre')
       assertEqual(window.getComputedStyle(pre).marginTop, '8px', '代码块外边距被改变')
+    })
+
+    await check('copy/用户消息：行尾代码的按钮紧贴代码右侧（注入按钮不算后随内容）', function () {
+      var flow = el('div', { 'data-chat-flow-kind': 'user' })
+      var bubble = el('div', { 'data-message-bubble': '' })
+      var container = el('div', { 'data-dsh-md': 'user', class: 'dsh-md-user' })
+      container.innerHTML = api.renderUserMarkdown('行尾代码 `dsh-graph`')
+      bubble.appendChild(container)
+      flow.appendChild(bubble)
+      stage.appendChild(flow)
+      api.decorateUserCode(container)
+      var code = container.querySelector('code')
+      var button = container.querySelector('[data-dsh-md-copy="inline"]')
+      var codeRect = code.getBoundingClientRect()
+      var buttonRect = button.getBoundingClientRect()
+      var gap = buttonRect.left - codeRect.right
+      assert(gap >= -0.5 && gap <= 8, '行尾代码的按钮未紧贴代码右侧：gap=' + gap + ' code=' + codeRect.right + ' button=' + buttonRect.left)
+      assert(Math.abs((buttonRect.top + buttonRect.height / 2) - (codeRect.top + codeRect.height / 2)) <= 2, '行尾代码的按钮未与代码行对齐：button=' + buttonRect.top + '/' + buttonRect.height + ' code=' + codeRect.top + '/' + codeRect.height)
+      // 不压正文：按钮与代码文本之外没有重叠（行尾没有后随正文）。
+      var overlaps = textRectsWithin(container).filter(function (rect) { return rectsOverlap(rect, buttonRect) })
+      assertEqual(overlaps.length, 0, '行尾代码按钮遮挡了正文')
+    })
+
+    await check('copy/已复制反馈态尺寸不变、不遮挡正文（用户 + 助手）', async function () {
+      var calls = stubClipboard()
+      // 用户形态
+      var userButton = copyUserContainer.querySelector('[data-dsh-md-copy="inline"]')
+      var userBefore = userButton.getBoundingClientRect()
+      userButton.click()
+      assert(await waitFor(function () { return userButton.getAttribute('data-copied') === '1' }, 1500), '用户按钮未进入已复制态')
+      var userAfter = userButton.getBoundingClientRect()
+      assert(Math.abs(userAfter.width - userBefore.width) <= 0.5, '已复制态改变了按钮宽度：' + userBefore.width + ' → ' + userAfter.width)
+      assert(Math.abs(userAfter.height - userBefore.height) <= 0.5, '已复制态改变了按钮高度')
+      var userOverlaps = textRectsWithin(copyUserContainer).filter(function (rect) { return rectsOverlap(rect, userAfter) })
+      assertEqual(userOverlaps.length, 0, '已复制反馈遮挡用户正文')
+
+      // 助手形态
+      var row = buildAssistantRow({ textInteractionSource: true })
+      row.markdown.innerHTML = api.renderUserMarkdown('助手行内 `assistant-copied` 与正文。')
+      stage.appendChild(row.flow)
+      row.flow.scrollIntoView({ block: 'center' })
+      await wait(30)
+      var inline = row.markdown.querySelector('code')
+      inline.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+      await wait(60)
+      var layer = document.querySelector('[data-dsh-md-copy-layer]')
+      var floating = layer.querySelector('[data-dsh-md-copy="floating"]')
+      var floatingBefore = floating.getBoundingClientRect()
+      floating.click()
+      assert(await waitFor(function () { return floating.getAttribute('data-copied') === '1' }, 1500), '助手浮动按钮未进入已复制态')
+      assertEqual(calls[calls.length - 1], 'assistant-copied')
+      var floatingAfter = floating.getBoundingClientRect()
+      assert(Math.abs(floatingAfter.width - floatingBefore.width) <= 0.5, '助手已复制态改变了按钮宽度')
+      assert(Math.abs(floatingAfter.height - floatingBefore.height) <= 0.5, '助手已复制态改变了按钮高度')
+      var assistantOverlaps = textRectsWithin(row.root).filter(function (rect) { return rectsOverlap(rect, floatingAfter) })
+      assertEqual(assistantOverlaps.length, 0, '助手已复制反馈遮挡正文')
+      inline.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
+      assert(await waitFor(function () { return layer.getAttribute('data-visible') === '0' }, 1500), '离开后浮动按钮未隐藏')
+    })
+
+    await check('copy/助手消息：浮动按钮是 Tab 入口，聚焦显形、方向键切换、Enter 复制', async function () {
+      var calls = stubClipboard()
+      function makeRow(text) {
+        var flow = el('div', { 'data-chat-flow-kind': 'assistant-step' })
+        var markdown = el('div', { 'data-text-interaction-source': '' })
+        var paragraph = el('p')
+        var code = el('code', null, text)
+        paragraph.appendChild(code)
+        markdown.appendChild(paragraph)
+        flow.appendChild(markdown)
+        stage.appendChild(flow)
+        return { flow: flow, code: code }
+      }
+      makeRow('first-keyboard-code')
+      makeRow('second-keyboard-code')
+      var layer = document.querySelector('[data-dsh-md-copy-layer]')
+      var button = layer.querySelector('[data-dsh-md-copy="floating"]')
+      assertEqual(button.getAttribute('tabindex'), '0', '浮动按钮不在 tab 序')
+      button.focus()
+      await wait(40)
+      assertEqual(layer.getAttribute('data-visible'), '1', 'Tab 聚焦后浮动按钮未显形')
+      // 文档里可能还有其它用例的助手行内代码：用方向键循环到本用例的第一段。
+      var reachedFirst = false
+      for (var step = 0; step < 24; step++) {
+        if (button.getAttribute('aria-label').indexOf('first-keyboard-code') >= 0) { reachedFirst = true; break }
+        button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      }
+      assert(reachedFirst, '方向键未循环到目标代码：' + button.getAttribute('aria-label'))
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      assert(button.getAttribute('aria-label').indexOf('second-keyboard-code') >= 0, '方向键未切换目标：' + button.getAttribute('aria-label'))
+      button.click()
+      await wait(60)
+      assertEqual(calls[calls.length - 1], 'second-keyboard-code', '键盘入口复制了错误目标')
+      button.blur()
+      assert(await waitFor(function () { return layer.getAttribute('data-visible') === '0' }, 1500), '失焦后浮动按钮未隐藏')
+    })
+
+    await check('copy/剪贴板 API 不可用时回退 execCommand 成功', async function () {
+      var originalClipboard = window.navigator.clipboard
+      Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: undefined })
+      var captured = null
+      var originalExec = document.execCommand
+      document.execCommand = function () {
+        var active = document.activeElement
+        captured = active !== null && active !== undefined ? active.value : null
+        return true
+      }
+      try {
+        var button = copyUserContainer.querySelector('[data-dsh-md-copy="inline"]')
+        button.click()
+        assert(await waitFor(function () { return button.getAttribute('data-copied') === '1' }, 1500), '回退成功后缺少已复制反馈')
+        assertEqual(captured, 'npm run build', 'execCommand 回退复制的不是代码原文')
+      } finally {
+        document.execCommand = originalExec
+        Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: originalClipboard })
+      }
     })
 
     await check('copy/助手消息：行内代码浮动按钮复制原文且不改写上游节点', async function () {
@@ -774,8 +922,7 @@
 
       // 离开代码后收起；代码块不出现浮动按钮（上游自带入口保留）。
       inline.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
-      await wait(260)
-      assertEqual(layer.getAttribute('data-visible'), '0', '离开代码后浮动按钮未隐藏')
+      assert(await waitFor(function () { return layer.getAttribute('data-visible') === '0' }, 1500), '离开代码后浮动按钮未隐藏')
       var preCode = row.markdown.querySelector('pre code')
       preCode.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
       await wait(60)

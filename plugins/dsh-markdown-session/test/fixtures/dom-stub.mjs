@@ -128,6 +128,7 @@ class StubElement extends StubNode {
     this._innerHTML = ''
     this._rect = null
     this._listeners = []
+    this.value = ''
   }
 
   get className() { return this.getAttribute('class') || '' }
@@ -170,6 +171,11 @@ class StubElement extends StubNode {
   getBoundingClientRect() {
     return this._rect || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }
   }
+
+  focus() { this.ownerDocument.activeElement = this }
+  blur() { if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null }
+  select() {}
+  setSelectionRange() {}
 
   matches(selector) {
     const groups = parseSelector(selector)
@@ -222,6 +228,8 @@ class StubDocument extends StubNode {
     this.timers = null
     this.listeners = new Map()
     this.warnings = []
+    this.activeElement = null
+    this.execCommand = undefined
     this.documentElement = new StubElement(this, 'html')
     this.documentElement.setAttribute('lang', 'zh-CN')
     // 真实 DOM 里 HTMLElement.lang 反射 lang 属性；插件按属性值本地化。
@@ -236,6 +244,9 @@ class StubDocument extends StubNode {
   createElementNS(namespaceURI, tagName) { return new StubElement(this, tagName) }
   createTextNode(value) { return new StubText(this, value) }
   createComment(value) { return new StubComment(this, value) }
+
+  /** 默认没有选区；测试需要时可覆盖。 */
+  getSelection() { return null }
 
   querySelector(selector) {
     const matches = this.querySelectorAll(selector)
