@@ -52,6 +52,8 @@ function createFakeReact() {
     useRef(value) { return { current: value } },
     useState(value) { return [value, () => {}] },
     useEffect() {},
+    useLayoutEffect() {},
+    useSyncExternalStore(subscribe, getSnapshot) { return getSnapshot() },
   }
   return react
 }
@@ -110,13 +112,15 @@ function createFakeContext() {
   const effectDisposers = []
   const slotDisposers = []
   const localeCalls = []
+  const injectedSlots = []
   const ctx = {
     registrations,
     effectDisposers,
     localeCalls,
+    injectedSlots,
     slots: {
       inject(name, callback) {
-        assert.equal(name, 'conversation.user.text.node')
+        injectedSlots.push(name)
         const disposer = callback()
         const off = () => disposer()
         slotDisposers.push(off)
@@ -323,13 +327,19 @@ test('apply 注册 key=text 且 priority 低于上游 100、注入样式与根�
   assert.ok(style.textContent.includes('[data-message-bubble]'))
   assert.ok(style.textContent.includes('md-table-wide'))
 
-  assert.equal(ctx.registrations.length, 1)
+  // 用户消息渲染器 + 输入框 Write/Preview 的两个槽入口
+  assert.equal(ctx.registrations.length, 3)
   const { options, component } = ctx.registrations[0]
   assert.equal(options.name, 'conversation.user.text.node')
   assert.equal(options.key, 'text')
   assert.equal(options.priority, session.SHADOW_PRIORITY)
   assert.ok(options.priority < 100, 'priority 必须低于 ui-conversation 的 100 才能 shadow')
   assert.equal(typeof component, 'function')
+  assert.deepEqual(ctx.injectedSlots, [
+    'conversation.user.text.node',
+    'conversation.input.right',
+    'conversation.input.overlay',
+  ])
 
   assert.equal(ctx.localeCalls.length, 1)
   assert.equal(ctx.localeCalls[0].ns, 'dsh-markdown-session')
