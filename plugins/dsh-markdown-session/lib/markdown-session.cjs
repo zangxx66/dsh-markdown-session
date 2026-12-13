@@ -383,6 +383,33 @@
   }
 
   /**
+   * 测量 **正文**（contenteditable）相对 composer 卡片的盒子。
+   * 它是「编辑器盒子」去掉顶部让位 padding 之后的部分，供预览面板把
+   * 「让位区 + 正文区」一起盖住时做坐标换算（见 PreviewPanel）。
+   * 只读：getBoundingClientRect + querySelector。
+   * @returns {{ top: number, height: number, input: Element } | null}
+   */
+  function measureComposerContentBox(card) {
+    try {
+      if (card === null || card === undefined) return null
+      if (typeof card.querySelector !== 'function' || typeof card.getBoundingClientRect !== 'function') return null
+      var input = card.querySelector(COMPOSER_INPUT_SELECTOR)
+      if (input === null || input === undefined) return null
+      if (typeof input.getBoundingClientRect !== 'function') return null
+      var cardRect = card.getBoundingClientRect()
+      var inputRect = input.getBoundingClientRect()
+      if (cardRect === null || cardRect === undefined) return null
+      if (inputRect === null || inputRect === undefined) return null
+      var top = Math.round(inputRect.top - cardRect.top)
+      var height = Math.round(inputRect.height)
+      if (!(height > 0) || !(top >= 0)) return null
+      return { top: top, height: height, input: input }
+    } catch (error) {
+      return null
+    }
+  }
+
+  /**
    * 进入 Preview 时把焦点从 contenteditable 上撤下来（只 blur，不改编辑器任何属性）。
    * @param activeElement - 通常是 document.activeElement
    * @returns 是否真的 blur 了编辑器
@@ -1423,6 +1450,29 @@
       }
     }
 
+    /**
+     * 读出「我们给编辑器让出的顶部 padding」实际值（px）。
+     * 用 current padding-top 减去快照里的原始值：上游自带的 padding 不算让位区。
+     * 只读；没有应用过让位（或量不到计算值）时返回 0。
+     */
+    function appliedEditorPadding(element) {
+      if (element === null || element === undefined) return 0
+      var computed = 0
+      try {
+        if (win !== null && win !== undefined && typeof win.getComputedStyle === 'function') {
+          var style = win.getComputedStyle(element)
+          var parsed = style === null || style === undefined ? NaN : parseFloat(style.paddingTop)
+          if (isFinite(parsed)) computed = parsed
+        }
+      } catch (error) {
+        return 0
+      }
+      var snapshot = editorPaddingSnapshots.get(element)
+      if (snapshot === undefined) return 0
+      var band = computed - snapshot.baseTop
+      return band > 0 ? band : 0
+    }
+
     function measureElementHeight(node) {
       try {
         if (node === null || node === undefined || typeof node.getBoundingClientRect !== 'function') return TOOLBAR_FALLBACK_HEIGHT
@@ -1634,6 +1684,8 @@
         var setGeometry = geometryState[1]
         var rootRef = React.useRef(null)
         var paddedRef = React.useRef(null)
+        /** 最近一次量到的工具栏高度：Preview 模式下工具栏不渲染，用它维持让位区高度稳定。 */
+        var toolbarHeightRef = React.useRef(TOOLBAR_FALLBACK_HEIGHT)
         var inputActions = props.inputActions
         var channelReady = inputChannelReady(inputActions)
 
@@ -1656,9 +1708,11 @@
         }, [store, setHost])
 
         // ② 给编辑器让位：量编辑器盒子与自身高度 → 写 padding-top（快照保护）。
-        //    只有 Write 模式才让位；Preview 模式还原原始 padding，预览面板覆盖自然高度的编辑器。
+        //    Preview 模式**保留**让位 padding：预览面板把 Write/Preview 切换行放进让位区，
+        //    正文才有高度（否则单行草稿时头部会吃掉全部面板高度）。
+        //    还原只发生在卸载 / 结构不可用 / 门禁关闭时（见 ③），不随 mode 变化。
         useLayoutEffect(function () {
-          if (host !== 'ready' || mode !== MODE_WRITE) {
+          if (host !== 'ready' || !canPrompt || removed) {
             if (paddedRef.current !== null) {
               restoreEditorPadding(paddedRef.current)
               paddedRef.current = null
@@ -1672,8 +1726,7 @@
           function sync() {
             var card = store.getHost()
             var box = measureComposerBox(card)
-            var node = rootRef.current
-            if (box === null || node === null) {
+            if (box === null) {
               if (paddedRef.current !== null) {
                 restoreEditorPadding(paddedRef.current)
                 paddedRef.current = null
@@ -1682,15 +1735,30 @@
               warnOnce('composer-geometry', '测不到 composer 编辑器盒子，Markdown 格式工具栏已静默关闭。')
               return
             }
+            // 只允许给「编辑器滚动盒」让位：绝不往 contenteditable 本身写样式。
+            var scroll = typeof card.querySelector === 'function' ? card.querySelector(COMPOSER_BOX_SELECTOR) : null
+            if (scroll === null || scroll === undefined || scroll !== box.editor) {
+              if (paddedRef.current !== null) {
+                restoreEditorPadding(paddedRef.current)
+                paddedRef.current = null
+              }
+              setGeometry(null)
+              warnOnce('composer-geometry', '找不到编辑器滚动盒（[data-input-scroll]），Markdown 格式工具栏已静默关闭。')
+              return
+            }
             if (paddedRef.current !== null && paddedRef.current !== box.editor) {
               restoreEditorPadding(paddedRef.current)
               paddedRef.current = null
             }
-            applyEditorPadding(box.editor, measureElementHeight(node) + TOOLBAR_GAP_PX)
+            var node = rootRef.current
+            var toolbarHeight = node === null ? toolbarHeightRef.current : measureElementHeight(node)
+            if (node !== null) toolbarHeightRef.current = toolbarHeight
+            applyEditorPadding(box.editor, toolbarHeight + TOOLBAR_GAP_PX)
             paddedRef.current = box.editor
+            var top = box.top
             setGeometry(function (previous) {
-              if (previous !== null && previous !== undefined && previous.top === box.top) return previous
-              return { top: box.top }
+              if (previous !== null && previous !== undefined && previous.top === top) return previous
+              return { top: top }
             })
           }
           sync()
@@ -1717,12 +1785,19 @@
               try { win.cancelAnimationFrame(scheduled) } catch (error) { /* 已取消 */ }
             }
             scheduled = null
+            // 不在这里还原 padding：Preview 模式依赖让位区承载切换行。
+          }
+        }, [host, mode, store, channelReady, canPrompt, removed, setGeometry])
+
+        // ③ 卸载时还原让位 padding（退出 Write / Preview、禁用插件都回到上游原样）。
+        useLayoutEffect(function () {
+          return function () {
             if (paddedRef.current !== null) {
               restoreEditorPadding(paddedRef.current)
               paddedRef.current = null
             }
           }
-        }, [host, mode, store, channelReady, setGeometry])
+        }, [])
 
         if (host === 'missing') return null
         if (!canPrompt || removed) return null
@@ -1840,19 +1915,58 @@
           return mode === MODE_PREVIEW ? renderUserMarkdown(draft) : ''
         }, [mode, draft])
 
+        /**
+         * 预览面板几何：覆盖「让位区（放 Write/Preview 切换行）+ 编辑器正文区」。
+         *
+         * 让位区就是我们写给 `[data-input-scroll]` 的 padding-top：它在滚动盒内部，
+         * 所以滚动盒的 rect 本身已经包含让位区（top 不变、height 多出 paddedTop）。
+         *   - 有滚动盒（正常路径）：top = 滚动盒 top，height = 滚动盒 height
+         *     （= 让位区 + 正文；底部恰好停在编辑器盒子底，不压发送按钮）；
+         *   - 只有正文盒（降级路径）：top = 正文 top - paddedTop，height = paddedTop + 正文高度。
+         * 正文盒可能比可视区高（长草稿可滚动），所以绝不拿正文底去撑面板底。
+         */
+        function measurePreviewGeometry() {
+          var host = store.getHost()
+          var box = measureComposerBox(host)
+          if (box === null) return null
+          var scroll = host !== null && host !== undefined && typeof host.querySelector === 'function'
+            ? host.querySelector(COMPOSER_BOX_SELECTOR)
+            : null
+          var paddedTop = appliedEditorPadding(scroll === null || scroll === undefined ? box.editor : scroll)
+          var content = measureComposerContentBox(host)
+          var top
+          var bottom
+          if (scroll !== null && scroll !== undefined && box.editor === scroll) {
+            top = box.top
+            bottom = box.top + box.height
+          } else if (content !== null) {
+            top = content.top - paddedTop
+            bottom = content.top + content.height
+          } else {
+            top = box.top
+            bottom = box.top + box.height
+          }
+          if (top < 0) top = 0
+          if (bottom < top) bottom = top
+          var height = Math.round(bottom - top)
+          if (!(height > 0)) return null
+          return { top: Math.round(top), height: height, editor: box.editor }
+        }
+
         useLayoutEffect(function () {
           if (mode !== MODE_PREVIEW) {
             setGeometry(null)
             return undefined
           }
           var box = measureComposerBox(store.getHost())
-          setGeometry(box)
           if (box === null) {
+            setGeometry(null)
             warnOnce('composer-geometry', '测不到 composer 编辑器盒子，预览面板已静默关闭。')
             return undefined
           }
+          setGeometry(measurePreviewGeometry())
           return observeComposerResize(box.editor, function () {
-            setGeometry(measureComposerBox(store.getHost()))
+            setGeometry(measurePreviewGeometry())
           }, ResizeObserverCtor, win)
         }, [mode, html, store])
 
@@ -2129,6 +2243,7 @@
       createModeStore: createModeStore,
       createModeRegistry: createModeRegistry,
       measureComposerBox: measureComposerBox,
+      measureComposerContentBox: measureComposerContentBox,
       blurActiveComposerInput: blurActiveComposerInput,
       observeComposerResize: observeComposerResize,
       resolvePreviewCopy: resolvePreviewCopy,
@@ -2253,7 +2368,8 @@
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]:disabled{opacity:.5;cursor:default}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview]{position:absolute;left:0;right:0;z-index:2;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;padding:0 14px 6px;white-space:normal;overflow-wrap:anywhere;background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px))}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-head]{display:flex;align-items:center;justify-content:flex-end;flex:0 0 auto;padding:4px 0 6px}',
+    /* 头部正好落在让位区（约 36px）里：切换行 ~24px + 上下留白，body 至少保留一行高度。 */
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-head]{display:flex;align-items:center;justify-content:flex-end;flex:0 0 auto;padding:2px 0 4px}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-body]{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] > :first-child{margin-top:0}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] > :last-child{margin-bottom:0}',

@@ -109,7 +109,10 @@ test('composer 格式工具栏真浏览器验收：结构 / 插入 / 包裹 / �
   assert.equal(failures.length, 0, '失败用例:\n' + failures.map((item) => item.name + ' => ' + item.error).join('\n'))
   assert.ok(summary.total >= 15, 'E2E 断言数量异常: ' + summary.total)
   assert.ok(summary.toolbarHeight > 0, '工具栏高度必须可测: ' + summary.toolbarHeight)
-  process.stdout.write('[composer-toolbar-e2e] checks=' + summary.total + ' theme=' + summary.theme + ' toolbarHeight=' + summary.toolbarHeight + '\n')
+  assert.ok(summary.shortPreviewHeight > 0, '单行草稿的预览高度必须可测: ' + summary.shortPreviewHeight)
+  assert.ok(summary.shortBodyHeight > 0, '单行草稿的正文高度必须可测: ' + summary.shortBodyHeight)
+  process.stdout.write('[composer-toolbar-e2e] checks=' + summary.total + ' theme=' + summary.theme + ' toolbarHeight=' + summary.toolbarHeight
+    + ' shortPanel=' + summary.shortPreviewHeight + ' shortBody=' + summary.shortBodyHeight + '\n')
 })
 
 test('composer 格式工具栏视觉证据：工具栏浅/深色 + 插入后 + 空态 + Preview 隐藏', { skip: SKIP_REASON }, () => {
@@ -120,6 +123,7 @@ test('composer 格式工具栏视觉证据：工具栏浅/深色 + 插入后 + �
     { name: 'composer-toolbar-format.png', query: '?mode=write&theme=light&format=1', theme: 'light-format' },
     { name: 'composer-toolbar-empty.png', query: '?mode=write&theme=light&empty=1', theme: 'light-empty' },
     { name: 'composer-preview-light.png', query: '?mode=preview&theme=light', theme: 'light' },
+    { name: 'composer-preview-short.png', query: '?mode=preview&theme=light&short=1', theme: 'light-short' },
     { name: 'composer-preview-dark.png', query: '?mode=preview&theme=dark', theme: 'dark' },
     { name: 'composer-preview-empty.png', query: '?mode=preview&theme=light&empty=1', theme: 'light' },
   ]

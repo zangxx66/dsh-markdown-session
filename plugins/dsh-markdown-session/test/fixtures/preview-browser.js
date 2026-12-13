@@ -463,7 +463,8 @@ function boot() {
   var query = new URLSearchParams(location.search)
 
   if (query.get('mode') === 'preview') {
-    syncDraft(query.get('empty') === '1' ? '   ' : SAMPLE)
+    var previewDraft = query.get('empty') === '1' ? '   ' : (query.get('short') === '1' ? '一行**粗体**草稿' : SAMPLE)
+    syncDraft(previewDraft)
     flushAll()
     var previewButton = modeButton('toolbar', 'preview')
     if (previewButton !== null) previewButton.click()
@@ -495,7 +496,7 @@ function boot() {
   /* ------------------------------------------------------------------ */
 
   var results = []
-  var observed = { toolbarHeight: null, previewHeight: null }
+  var observed = { toolbarHeight: null, previewHeight: null, shortPreviewHeight: null, shortBodyHeight: null }
   var output = document.getElementById('e2e-results')
 
   function record(name, error) {
@@ -769,7 +770,7 @@ function boot() {
 
   /* ---- Write / Preview 联动 ---- */
 
-  check('进入 Preview：工具栏隐藏、编辑器 padding 还原、面板覆盖编辑器且头部保留切换', function () {
+  check('进入 Preview：工具栏隐藏、让位 padding 保留、面板覆盖「让位区+编辑器」且头部保留切换', function () {
     syncDraft(SAMPLE)
     selectRange(0, 0)
     flushAll()
@@ -780,7 +781,7 @@ function boot() {
     flushAll()
 
     assertEqual(toolbarNode(), null, 'Preview 模式下工具栏必须隐藏（零 DOM）')
-    assertEqual(editor.style.paddingTop, '', 'Preview 模式下必须还原编辑器 padding')
+    assertEqual(editor.style.paddingTop, expectedPadding(), 'Preview 模式下必须保留让位 padding（承载切换行）')
     var node = previewNode()
     assert(node !== null, 'Preview 模式必须渲染预览面板')
     assert(node.querySelector('[data-dsh-md-mode="write"]') !== null, '预览面板头部必须保留切回 Write 的入口')
@@ -791,7 +792,7 @@ function boot() {
     var editorRect = editor.getBoundingClientRect()
     var sendRect = sendButton.getBoundingClientRect()
     assert(Math.abs(previewRect.top - editorRect.top) <= 1.5, '预览顶部必须与编辑器顶部对齐')
-    assert(Math.abs(previewRect.height - editorRect.height) <= 1.5, '预览高度必须等于编辑器盒子')
+    assert(Math.abs(previewRect.height - editorRect.height) <= 1.5, '预览高度必须等于编辑器盒子（让位区 + 正文）')
     assertEqual(rectsOverlap(previewRect, sendRect), false, '预览不得压住发送按钮')
 
     var body = node.querySelector('[data-dsh-md-preview-body]')
@@ -800,6 +801,40 @@ function boot() {
     for (var index = 0; index < selectors.length; index++) {
       assert(body.querySelector(selectors[index]) !== null, '预览缺少元素 ' + selectors[index])
     }
+  })
+
+  check('单行草稿进入 Preview：让位区承载切换行，body 至少一行可读，不压发送按钮', function () {
+    // 前置：回到 Write（上一个用例结束时可能停在 Preview）
+    if (toolbarNode() === null) {
+      var back = modeButton('panel', 'write')
+      assert(back !== null, '前置：缺少切回 Write 的入口')
+      back.click()
+      flushAll()
+    }
+    syncDraft('一行**粗体**草稿')
+    selectRange(0, 0)
+    flushAll()
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    var node = previewNode()
+    assert(node !== null, '单行草稿也必须渲染预览面板')
+    var panelRect = node.getBoundingClientRect()
+    var headRect = node.querySelector('[data-dsh-md-preview-head]').getBoundingClientRect()
+    var bodyRect = node.querySelector('[data-dsh-md-preview-body]').getBoundingClientRect()
+    var editorRect = editor.getBoundingClientRect()
+    var sendRect = sendButton.getBoundingClientRect()
+    observed.shortPreviewHeight = panelRect.height
+    observed.shortBodyHeight = bodyRect.height
+    assert(panelRect.height >= headRect.height + 22, '面板高度必须容得下头部 + 一行正文: panel=' + panelRect.height + ' head=' + headRect.height)
+    assert(bodyRect.height >= 20, '正文区域必须可见（不是被头部吃光）: ' + bodyRect.height)
+    assert(bodyRect.top >= headRect.bottom - 1, '正文必须在头部下方')
+    assert(Math.abs(panelRect.bottom - editorRect.bottom) <= 1.5, '面板底部不得越过编辑器盒子: ' + panelRect.bottom + ' vs ' + editorRect.bottom)
+    assertEqual(rectsOverlap(panelRect, sendRect), false, '面板不得压住发送按钮')
+    assert(bodyRect.top + bodyRect.height <= panelRect.bottom + 1, 'body 不得溢出面板')
+    assert(node.textContent.indexOf('粗体') >= 0, '单行草稿的预览内容必须可读')
+    // 恢复长草稿的 Preview 状态，供后续样式/往返用例使用
+    syncDraft(SAMPLE)
+    flushAll()
   })
 
   check('预览样式与消息渲染同源（表格边框 / 代码块背景 / 链接下划线）', function () {
@@ -947,6 +982,8 @@ function boot() {
     theme: document.documentElement.getAttribute('data-theme'),
     toolbarHeight: observed.toolbarHeight,
     previewHeight: observed.previewHeight,
+    shortPreviewHeight: observed.shortPreviewHeight,
+    shortBodyHeight: observed.shortBodyHeight,
   })
   output.removeAttribute('hidden')
 }

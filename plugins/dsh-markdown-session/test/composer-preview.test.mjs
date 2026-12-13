@@ -310,22 +310,34 @@ function createFakeStyle(initial = {}) {
 }
 
 function createFakeCard(editorBox, cardBox, options = {}) {
+  const editorStyle = createFakeStyle(options.paddingTop === undefined ? {} : { 'padding-top': options.paddingTop })
+  const paddingTop = () => {
+    const parsed = parseFloat(editorStyle.getPropertyValue('padding-top'))
+    return isFinite(parsed) ? parsed : 0
+  }
   const editor = {
     nodeType: 1,
-    getBoundingClientRect: () => editorBox,
+    // 滚动盒：加上让位 padding 后整体变高（padding 在盒子内部，top 不变）。
+    getBoundingClientRect: () => ({ top: editorBox.top, height: editorBox.height + paddingTop() }),
     querySelectorAll: () => [],
-    style: createFakeStyle(options.paddingTop === undefined ? {} : { 'padding-top': options.paddingTop }),
+    style: editorStyle,
+  }
+  const input = {
+    nodeType: 1,
+    // 正文盒：位于让位区下方、高度不受 padding 影响。
+    getBoundingClientRect: () => ({ top: editorBox.top + paddingTop(), height: editorBox.height }),
+    querySelectorAll: () => [],
   }
   const card = {
     nodeType: 1,
     querySelector(selector) {
       if (selector === '[data-input-scroll]') return editor
-      if (selector === '[data-composer-input]') return editor
+      if (selector === '[data-composer-input]') return input
       return null
     },
     getBoundingClientRect: () => cardBox,
   }
-  return { card, editor }
+  return { card, editor, input }
 }
 
 /** 极简 DOM 元素替身（预览链接点击用）。 */
@@ -351,7 +363,14 @@ function createHarness(options = {}) {
     document,
     window: {
       document,
-      getComputedStyle: () => ({ textOverflow: 'clip' }),
+      // 计算样式只复刻本插件用到的两个字段：预览检测的 textOverflow 与让位读回的 paddingTop。
+      getComputedStyle: (element) => {
+        const style = element === null || element === undefined ? null : element.style
+        const raw = style !== null && style !== undefined && typeof style.getPropertyValue === 'function'
+          ? style.getPropertyValue('padding-top')
+          : ''
+        return { textOverflow: 'clip', paddingTop: raw === '' ? '0px' : raw }
+      },
       console: { warn: (message) => warned.push(String(message)) },
       open: (href) => { opened.push(href); return null },
     },
@@ -580,6 +599,29 @@ test('measureComposerBox：相对卡片测量编辑器盒子，缺结构/零高�
     session.measureComposerBox(createFakeCard({ top: 90, height: 20 }, { top: 100, height: 300 }).card),
     null,
     '负偏移视为不可测量',
+  )
+})
+
+test('measureComposerContentBox：正文盒（让位区下方）相对卡片测量，缺结构时失败关闭', () => {
+  const { session } = createHarness()
+  const { card, input } = createFakeCard({ top: 120, height: 96 }, { top: 100, height: 300 })
+  const box = session.measureComposerContentBox(card)
+  assert.deepEqual({ top: box.top, height: box.height }, { top: 20, height: 96 })
+  assert.equal(box.input, input)
+  assert.equal(session.measureComposerContentBox(null), null)
+  assert.equal(session.measureComposerContentBox({}), null)
+  assert.equal(
+    session.measureComposerContentBox({ querySelector: () => null, getBoundingClientRect: () => ({ top: 0, height: 1 }) }),
+    null,
+    '缺正文盒时返回 null',
+  )
+  // 让位 padding 应用后：正文盒下移、高度不变（滚动盒才变高）
+  const padded = createFakeCard({ top: 120, height: 96 }, { top: 100, height: 300 })
+  padded.editor.style.setProperty('padding-top', '36px')
+  assert.deepEqual(
+    { top: session.measureComposerContentBox(padded.card).top, height: session.measureComposerContentBox(padded.card).height },
+    { top: 56, height: 96 },
+    '让位区把正文盒整体下移 36px',
   )
 })
 
@@ -847,7 +889,7 @@ test('格式工具栏：点 Preview → 工具栏隐藏、面板头部保留切�
   assert.equal(harness.session.modeRegistry.for('sess-1').getSnapshot(), 'preview')
   assert.equal(blurred, 1, '进入 Preview 必须让编辑器失焦')
   assert.equal(toolbar.view.tree, null, 'Preview 模式下工具栏必须隐藏（零 DOM）')
-  assert.equal(editor.style.getPropertyValue('padding-top'), '', 'Preview 模式下必须还原编辑器 padding')
+  assert.equal(editor.style.getPropertyValue('padding-top'), (harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX) + 'px', 'Preview 模式下必须保留让位 padding（承载切换行，正文才有一行高度）')
   assert.ok(findElement(panel.tree, (node) => node.props !== undefined && node.props['data-dsh-md-preview'] !== undefined), 'Preview 模式必须渲染预览面板')
 
   const panelTabs = modeButtons(panel.tree)
@@ -862,6 +904,67 @@ test('格式工具栏：点 Preview → 工具栏隐藏、面板头部保留切�
   assert.equal(panel.tree, null, '切回 Write 后预览面板必须消失')
   assert.ok(findElement(toolbar.view.tree, (node) => node.props !== undefined && node.props['data-dsh-md-toolbar'] !== undefined), '切回 Write 后工具栏必须恢复')
   assert.equal(editor.style.getPropertyValue('padding-top'), (harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX) + 'px', '切回 Write 必须重新让位')
+})
+
+test('预览面板（单行草稿）：覆盖让位区 + 编辑器区，body 至少保留一行，底部不越过编辑器盒子', () => {
+  const { card, editor } = createFakeCard({ top: 120, height: 40 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+  const band = harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX
+  const toolbar = mountToolbar(harness, { draft: '一行**粗体**草稿', start: 0, end: 0 })
+  const panel = harness.runtime.mount(harness.panelComponent, toolbar.props)
+  assert.equal(editor.style.getPropertyValue('padding-top'), band + 'px')
+
+  modeButtons(toolbar.view.tree)[1].props.onClick({})
+  toolbar.sync()
+  panel.flush()
+
+  const root = findElement(panel.tree, (node) => node.props !== undefined && node.props['data-dsh-md-preview'] !== undefined)
+  assert.ok(root, 'Preview 模式必须渲染预览面板')
+  // 卡片坐标：编辑器滚动盒 top=20、height=40+36=76；正文盒 top=56、height=40。
+  assert.equal(root.props.style.top, '20px', '面板顶端必须从让位区顶端开始')
+  assert.equal(root.props.style.height, '76px', '面板高度 = 让位区 + 编辑器区')
+  const height = parseFloat(root.props.style.height)
+  const headEstimate = 24 // 切换行自身高度（CSS 里 head 的上下留白另算）
+  const lineHeight = 22
+  assert.ok(height >= headEstimate + lineHeight, '单行草稿时面板高度必须容得下头部 + 至少一行正文: ' + height)
+  const panelBottom = parseFloat(root.props.style.top) + height
+  const editorBottom = 20 + 40 + band
+  assert.ok(panelBottom <= editorBottom, '面板底部不得越过编辑器盒子（不压发送按钮）: ' + panelBottom + ' vs ' + editorBottom)
+
+  // 卸载：让位 padding 还原
+  toolbar.view.unmount()
+  assert.equal(editor.style.getPropertyValue('padding-top'), '', '卸载必须按快照还原让位 padding')
+})
+
+test('降级：只有正文盒（无 [data-input-scroll]）时工具栏零改动，预览面板按正文盒定位', () => {
+  warned.length = 0
+  const input = {
+    nodeType: 1,
+    getBoundingClientRect: () => ({ top: 120, height: 96 }),
+    querySelectorAll: () => [],
+    style: createFakeStyle(),
+  }
+  const card = {
+    nodeType: 1,
+    querySelector(selector) {
+      return selector === '[data-composer-input]' ? input : null
+    },
+    getBoundingClientRect: () => ({ top: 100, height: 300 }),
+  }
+  const harness = createHarness({ card })
+  const toolbar = mountToolbar(harness, { draft: '一行草稿', start: 0, end: 0 })
+  assert.equal(input.style.getPropertyValue('padding-top'), '', '找不到滚动盒时绝不往 contenteditable 写 padding')
+  assert.equal(toolbar.view.tree.props.style.visibility, 'hidden', '测不到滚动盒时工具栏必须不可见（零改动降级）')
+  const dedup = warned.filter((message) => message.includes('编辑器滚动盒'))
+  assert.equal(dedup.length, 1, 'warn 必须去重')
+
+  const store = harness.session.modeRegistry.for('sess-1')
+  store.setMode('preview')
+  const panel = harness.runtime.mount(harness.panelComponent, toolbar.props)
+  const root = findElement(panel.tree, (node) => node.props !== undefined && node.props['data-dsh-md-preview'] !== undefined)
+  assert.ok(root, '没有滚动盒时预览面板仍按正文盒定位')
+  assert.equal(root.props.style.top, '20px')
+  assert.equal(root.props.style.height, '96px')
 })
 
 test('格式工具栏：点已激活的 Write 不改模式、只把光标送回 composer，且不写回草稿', () => {
