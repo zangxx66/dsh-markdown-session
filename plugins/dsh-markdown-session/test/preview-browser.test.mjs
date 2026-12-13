@@ -1,18 +1,18 @@
 /**
- * dsh-markdown-session — composer Write / Preview 真浏览器验收（无头 Chrome）。
+ * dsh-markdown-session — composer 格式工具栏 + Write / Preview 真浏览器验收（无头 Chrome）。
  *
  * 跑的是**真实 client.js**（真 marked / 真 DOMPurify / 真组件 / 真 CSS）+ 复刻上游
  * composer 语义锚点的夹具页，唯一的替身是 React（夹具内手写运行时）。
  *
  * 判据映射：
- *   1 切换入口可见 / 默认 Write / 高亮     → '默认 Write' + '进入 Preview'
+ *   1 工具栏 9 按钮 + 右侧切换 / 键盘可达    → '默认 Write' + '键盘可达' + '几何'
  *   2 GFM + 白名单 HTML 渲染规则一致       → '进入 Preview' + '预览样式同源'
- *   3 空草稿空态、不残留旧内容             → '空草稿进入 Preview'
- *   4 往返草稿逐字符一致 / 光标可继续输入   → 'Preview → Write' + 'Write 模式可继续输入'
- *   5 发送始终提交原始 Markdown            → 'Write 模式可继续输入' + 'Preview 模式下 Enter'
+ *   3 插入 / 包裹 / 行前缀 / 标题循环       → '无选区插入' + '标题循环' + '有选区包裹' + '行前缀 toggle'
+ *   4 空草稿空态、不残留旧内容             → '空草稿进入 Preview'
+ *   5 往返草稿逐字符一致 / 工具栏与让位恢复  → 'Preview → Write'
  *   6 XSS 负向                             → 'XSS 负向'
  *   7 卸载完全可逆                         → '卸载可逆'
- *   9 目视证据（截图）                     → 浅/深色 + 空态三张 PNG
+ *   9 目视证据（截图）                     → 工具栏浅/深色 + 插入后 + 空态 + Preview 隐藏
  *
  * 找不到 Chrome 时跳过（而不是失败），并打印原因。
  */
@@ -83,7 +83,7 @@ function decodeHtmlEntities(text) {
     .replace(/&amp;/g, '&')
 }
 
-test('composer Write/Preview 真浏览器验收：切换 / 渲染 / 空态 / 往返 / 发送 / XSS / 卸载', { skip: SKIP_REASON }, () => {
+test('composer 格式工具栏真浏览器验收：结构 / 插入 / 包裹 / 行前缀 / 标题 / 预览联动 / XSS / 卸载', { skip: SKIP_REASON }, () => {
   mkdirSync(TMP, { recursive: true })
   const profile = freshProfile('suite')
   const harness = pathToFileURL(join(ROOT, 'test/fixtures/preview.html')).href
@@ -107,14 +107,26 @@ test('composer Write/Preview 真浏览器验收：切换 / 渲染 / 空态 / 往
   }
   const failures = (summary.results || []).filter((item) => !item.ok)
   assert.equal(failures.length, 0, '失败用例:\n' + failures.map((item) => item.name + ' => ' + item.error).join('\n'))
-  assert.ok(summary.total >= 9, 'E2E 断言数量异常: ' + summary.total)
-  process.stdout.write('[composer-preview-e2e] checks=' + summary.total + ' theme=' + summary.theme + '\n')
+  assert.ok(summary.total >= 15, 'E2E 断言数量异常: ' + summary.total)
+  assert.ok(summary.toolbarHeight > 0, '工具栏高度必须可测: ' + summary.toolbarHeight)
+  assert.ok(summary.shortPreviewHeight > 0, '单行草稿的预览高度必须可测: ' + summary.shortPreviewHeight)
+  assert.ok(summary.shortBodyHeight > 0, '单行草稿的正文高度必须可测: ' + summary.shortBodyHeight)
+  process.stdout.write('[composer-toolbar-e2e] checks=' + summary.total + ' theme=' + summary.theme + ' toolbarHeight=' + summary.toolbarHeight
+    + ' shortPanel=' + summary.shortPreviewHeight + ' shortBody=' + summary.shortBodyHeight
+    + ' attachmentBand=' + summary.attachmentBand + ' attachmentPanelTop=' + summary.attachmentPanelTop + '\n')
 })
 
-test('composer Write/Preview 视觉证据：浅色 / 深色 / 空态三张截图', { skip: SKIP_REASON }, () => {
+test('composer 格式工具栏视觉证据：工具栏浅/深色 + 插入后 + 空态 + Preview 隐藏', { skip: SKIP_REASON }, () => {
   mkdirSync(ARTIFACTS, { recursive: true })
   const shots = [
+    { name: 'composer-toolbar-light.png', query: '?mode=write&theme=light', theme: 'light' },
+    { name: 'composer-toolbar-dark.png', query: '?mode=write&theme=dark', theme: 'dark' },
+    { name: 'composer-toolbar-format.png', query: '?mode=write&theme=light&format=1', theme: 'light-format' },
+    { name: 'composer-toolbar-empty.png', query: '?mode=write&theme=light&empty=1', theme: 'light-empty' },
+    { name: 'composer-toolbar-attachments.png', query: '?mode=write&theme=light&attachments=1', theme: 'light-attachments' },
     { name: 'composer-preview-light.png', query: '?mode=preview&theme=light', theme: 'light' },
+    { name: 'composer-preview-short.png', query: '?mode=preview&theme=light&short=1', theme: 'light-short' },
+    { name: 'composer-preview-attachments.png', query: '?mode=preview&theme=light&attachments=1', theme: 'light-preview-attachments' },
     { name: 'composer-preview-dark.png', query: '?mode=preview&theme=dark', theme: 'dark' },
     { name: 'composer-preview-empty.png', query: '?mode=preview&theme=light&empty=1', theme: 'light' },
   ]
@@ -145,5 +157,5 @@ test('composer Write/Preview 视觉证据：浅色 / 深色 / 空态三张截图
     assert.ok(buffer.readUInt32BE(20) >= 600, '截图高度异常')
     outputs.push(shot.name + '=' + buffer.length + 'B' + (regenerate ? '(regenerated)' : ''))
   }
-  process.stdout.write('[composer-preview-visual] ' + outputs.join(' ') + '\n')
+  process.stdout.write('[composer-toolbar-visual] ' + outputs.join(' ') + '\n')
 })

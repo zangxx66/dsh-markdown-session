@@ -1,19 +1,27 @@
 /**
- * dsh-markdown-session — composer Write / Preview 真浏览器夹具（无头 Chrome 驱动）。
+ * dsh-markdown-session — composer 格式工具栏 + Write / Preview 真浏览器夹具（无头 Chrome 驱动）。
  *
  * 这里跑的是**真实 client.js**：真 marked、真 DOMPurify、真组件代码、真 CSS。
  * 唯一替身是 React（本文件顶部的手写运行时），因为夹具不引入 React 运行时依赖；
  * 替身只实现组件真正用到的 6 个 Hook 与 createElement → DOM 的落地。
+ *
+ * 另外替身一枚**宿主草稿通道**（captureInsertion / insertText / setDraft / submit），
+ * 语义与 SessionInputShell.InputActions 一致：insertText 替换 revision 守卫过的 span，
+ * 光标折叠到插入内容末尾。用它证明「插入只走正规通道、不直接改 contenteditable」。
  *
  * 复刻的上游结构只用语义锚点（data-composer-card / data-composer-overlay /
  * data-input-scroll / data-composer-input）与关键 CSS 几何，不依赖 hash 类名。
  *
  * 两种模式：
  *   ?mode=preview —— 只搭出「Preview 已打开」的视觉状态（截图用，不跑用例）
+ *   ?mode=write   —— 只搭出「Write + 工具栏」的视觉状态（截图用，不跑用例）
  *   默认           —— 跑完整用例并把结果写进 <pre id="e2e-results">
  */
 function boot() {
   'use strict'
+
+  var SVG_NS = 'http://www.w3.org/2000/svg'
+  var SVG_TAGS = { svg: 1, path: 1, text: 1, g: 1, rect: 1, circle: 1, line: 1, polyline: 1 }
 
   /* ------------------------------------------------------------------ */
   /* 手写 Hook 运行时 → 真 DOM                                            */
@@ -33,6 +41,10 @@ function boot() {
 
     function applyAttribute(el, name, value) {
       if (value === undefined || value === null || value === false) return
+      if (name === 'className') {
+        el.setAttribute('class', String(value))
+        return
+      }
       if (value === true) {
         el.setAttribute(name, '')
         if (name === 'disabled') el.disabled = true
@@ -40,6 +52,10 @@ function boot() {
       }
       el.setAttribute(name, String(value))
       if (name === 'disabled') el.disabled = true
+    }
+
+    function createDomElement(tag) {
+      return SVG_TAGS[tag] === 1 ? document.createElementNS(SVG_NS, tag) : document.createElement(tag)
     }
 
     function toDom(node) {
@@ -53,10 +69,10 @@ function boot() {
         }
         return fragment
       }
-      var el = document.createElement(node.type)
+      var el = createDomElement(node.type)
       var props = node.props || {}
       for (var name in props) {
-        if (name === 'children' || name === 'ref' || name === 'dangerouslySetInnerHTML') continue
+        if (name === 'children' || name === 'ref' || name === 'key' || name === 'dangerouslySetInnerHTML') continue
         var value = props[name]
         if (name.slice(0, 2) === 'on' && typeof value === 'function') {
           el.addEventListener(name.slice(2).toLowerCase(), value)
@@ -108,12 +124,17 @@ function boot() {
         if (!hooks.states.has(index)) {
           hooks.states.set(index, typeof initialValue === 'function' ? initialValue() : initialValue)
         }
-        return [hooks.states.get(index), function (next) {
-          var value = typeof next === 'function' ? next(hooks.states.get(index)) : next
-          if (Object.is(value, hooks.states.get(index))) return
-          hooks.states.set(index, value)
-          hooks.flush()
-        }]
+        // setState 身份必须跨渲染稳定（与 React 一致），否则把 setState 放进
+        // effect deps 的组件会每次渲染都重跑 effect。
+        if (!hooks.setters.has(index)) {
+          hooks.setters.set(index, function (next) {
+            var value = typeof next === 'function' ? next(hooks.states.get(index)) : next
+            if (Object.is(value, hooks.states.get(index))) return
+            hooks.states.set(index, value)
+            hooks.flush()
+          })
+        }
+        return [hooks.states.get(index), hooks.setters.get(index)]
       },
       useMemo: function (factory, deps) {
         var index = current.cursor++
@@ -142,6 +163,7 @@ function boot() {
         var hooks = {
           cursor: 0,
           states: new Map(),
+          setters: new Map(),
           refs: new Map(),
           memos: new Map(),
           stores: new Map(),
@@ -150,6 +172,7 @@ function boot() {
           previousEffects: [],
           rendering: false,
           pending: false,
+          active: true,
         }
 
         function runEffects() {
@@ -179,6 +202,7 @@ function boot() {
         }
 
         hooks.flush = function () {
+          if (!hooks.active) return
           if (hooks.rendering) {
             hooks.pending = true
             return
@@ -208,6 +232,7 @@ function boot() {
         return {
           flush: hooks.flush,
           unmount: function () {
+            hooks.active = false
             for (var index = 0; index < hooks.previousEffects.length; index++) {
               var entry = hooks.previousEffects[index]
               if (typeof entry.cleanup === 'function') entry.cleanup()
@@ -231,6 +256,7 @@ function boot() {
   var card = document.getElementById('composer-card')
   var editor = document.querySelector('[data-input-scroll]')
   var composerInput = document.querySelector('[data-composer-input]')
+  var attachmentsRail = document.getElementById('attachments-rail')
   var rightMount = document.getElementById('right-mount')
   var overlayMount = document.getElementById('overlay-mount')
   var sendButton = document.getElementById('send')
@@ -242,16 +268,56 @@ function boot() {
     sendLog.textContent = 'sent:' + sendCount + ':' + composerInput.textContent
   })
 
-  var inputState = { draft: '', phase: 'plain' }
+  var inputState = { draft: '', phase: 'plain', occurrences: [] }
 
-  function syncDraft(text) {
+  /** 宿主草稿通道替身（语义 = SessionInputShell.InputActions）。 */
+  var channel = { draft: '', start: 0, end: 0, rev: 1 }
+  var setDraftCalls = []
+  var inputActions = {
+    captureInsertion: function () {
+      return { start: channel.start, end: channel.end, draftRev: channel.rev }
+    },
+    insertText: function (text, span) {
+      if (span.draftRev !== channel.rev) return false
+      if (span.start < 0 || span.end > channel.draft.length || span.start > span.end) return false
+      channel.draft = channel.draft.slice(0, span.start) + text + channel.draft.slice(span.end)
+      channel.rev += 1
+      channel.start = span.start + text.length
+      channel.end = channel.start
+      inputState.draft = channel.draft
+      composerInput.textContent = channel.draft
+      return true
+    },
+    setDraft: function (text) {
+      setDraftCalls.push(text)
+      channel.draft = String(text)
+      channel.rev += 1
+      inputState.draft = channel.draft
+      composerInput.textContent = channel.draft
+    },
+    submit: function () {
+      sendCount += 1
+    },
+  }
+
+  /** 夹具里的「草稿 + 光标」同步（等价于用户在 input 里打字）。 */
+  function syncDraft(text, caret) {
+    channel.draft = text
+    channel.rev += 1
+    channel.start = caret === undefined ? text.length : caret
+    channel.end = channel.start
     inputState.draft = text
     composerInput.textContent = text
   }
 
+  function selectRange(start, end) {
+    channel.start = start
+    channel.end = end === undefined ? start : end
+  }
+
   var focusCalls = 0
 
-  function fakeContext(registrations) {
+  function fakeContext() {
     return {
       sessions: {
         scope: function () {
@@ -299,32 +365,69 @@ function boot() {
         return typeof selector === 'function' ? selector(session) : session
       },
       useAccess: function () { return true },
-      inputActions: { setDraft: function () {}, submit: function () { sendCount += 1 } },
+      inputActions: inputActions,
     }
   }
 
   /* 真实 client.js：window.__registration 由 preview.html 的 ModuleLoader 桩捕获。 */
-  /* client.js 的 factory 返回的就是 cordis 插件对象（name / inject / apply）。 */
   var plugin = window.__registration.factory(function (name) {
     if (name === 'react') return runtime.React
     throw new Error('unexpected require: ' + name)
   })
   var registrations = []
-  var disposePlugin = plugin.apply(fakeContext(registrations))
+  var disposePlugin = plugin.apply(fakeContext())
 
-  var toggleEntry = registrations.filter(function (item) { return item.component !== undefined && item.name === 'conversation.input.right' })[0]
-  var panelEntry = registrations.filter(function (item) { return item.component !== undefined && item.name === 'conversation.input.overlay' })[0]
-  if (toggleEntry === undefined || panelEntry === undefined) throw new Error('插件没有注册 Write/Preview 槽组件')
+  var toolbarEntry = registrations.filter(function (item) {
+    return item.component !== undefined && item.options !== undefined && item.options.id === 'markdown-format-toolbar'
+  })[0]
+  var panelEntry = registrations.filter(function (item) {
+    return item.component !== undefined && item.options !== undefined && item.options.id === 'markdown-preview'
+  })[0]
+  var legacyEntry = registrations.filter(function (item) {
+    return item.component !== undefined && item.name === 'conversation.input.right'
+  })[0]
+  if (toolbarEntry === undefined || panelEntry === undefined) throw new Error('插件没有注册格式工具栏 / 预览面板槽组件')
+  if (legacyEntry !== undefined) throw new Error('底部工具行不得再注册独立切换控件')
 
-  var toggleView = runtime.mount(toggleEntry.component, standardProps(), rightMount)
-  var panelView = runtime.mount(panelEntry.component, standardProps(), overlayMount)
+  var props = standardProps()
+  // 两个槽入口在宿主里是同一个 overlay 容器里的两棵子树；夹具各给一个挂载点，
+  // 避免两次 flush 互相清空容器（真实宿主由 React 管理同一个父节点）。
+  var toolbarMount = document.createElement('div')
+  var panelMount = document.createElement('div')
+  overlayMount.appendChild(toolbarMount)
+  overlayMount.appendChild(panelMount)
+  var toolbarView = runtime.mount(toolbarEntry.component, props, toolbarMount)
+  var panelView = runtime.mount(panelEntry.component, props, panelMount)
 
-  function switchOf(mode) {
-    return rightMount.querySelector('[data-dsh-md-mode="' + mode + '"]')
+  function flushAll() {
+    toolbarView.flush()
+    panelView.flush()
+  }
+
+  function toolbarNode() {
+    return overlayMount.querySelector('[data-dsh-md-toolbar]')
   }
 
   function previewNode() {
     return overlayMount.querySelector('[data-dsh-md-preview]')
+  }
+
+  function toolButton(action) {
+    return overlayMount.querySelector('[data-dsh-md-tool="' + action + '"]')
+  }
+
+  function modeButton(scope, mode) {
+    var root = scope === 'panel' ? previewNode() : toolbarNode()
+    if (root === null) return null
+    return root.querySelector('[data-dsh-md-mode="' + mode + '"]')
+  }
+
+  /** 真实 DOM 点击 + 重渲染（模拟宿主在草稿变化后发布新状态）。 */
+  function clickTool(action) {
+    var button = toolButton(action)
+    if (button === null) throw new Error('找不到格式按钮 ' + action)
+    button.click()
+    flushAll()
   }
 
   function rectsOverlap(a, b) {
@@ -358,14 +461,51 @@ function boot() {
   /* 截图模式                                                            */
   /* ------------------------------------------------------------------ */
 
-  if (location.search.indexOf('mode=preview') >= 0) {
-    syncDraft(SAMPLE)
-    if (location.search.indexOf('empty=1') >= 0) syncDraft('   ')
-    panelView.flush()
-    toggleView.flush()
-    switchOf('preview').click()
+  var query = new URLSearchParams(location.search)
+
+  /** 截图模式：切换附件占位，并把布局同步到工具栏/面板（等价于真实 ResizeObserver 回调）。 */
+  function syncLayoutWithAttachments(showAttachments) {
+    attachmentsRail.hidden = !showAttachments
+    flushAll()
+    if (toolbarNode() !== null) {
+      var toPreview = modeButton('toolbar', 'preview')
+      if (toPreview !== null) toPreview.click()
+      flushAll()
+      var backToWrite = modeButton('panel', 'write')
+      if (backToWrite !== null) backToWrite.click()
+      flushAll()
+    }
+  }
+
+  if (query.get('mode') === 'preview') {
+    var previewDraft = query.get('empty') === '1' ? '   ' : (query.get('short') === '1' ? '一行**粗体**草稿' : SAMPLE)
+    syncDraft(previewDraft)
+    flushAll()
+    if (query.get('attachments') === '1') syncLayoutWithAttachments(true)
+    else flushAll()
+    var previewButton = modeButton('toolbar', 'preview')
+    if (previewButton !== null) previewButton.click()
+    flushAll()
     var shot = document.getElementById('e2e-results')
     if (shot !== null) shot.remove()
+    return
+  }
+
+  if (query.get('mode') === 'write') {
+    syncDraft(query.get('empty') === '1' ? '' : SAMPLE)
+    flushAll()
+    if (query.get('attachments') === '1') syncLayoutWithAttachments(true)
+    if (query.get('format') === '1') {
+      syncDraft('选中这段文字再加粗')
+      selectRange(2, 6)
+      flushAll()
+      clickTool('bold')
+      selectRange(0, channel.draft.length)
+      flushAll()
+      clickTool('quote')
+    }
+    var writeShot = document.getElementById('e2e-results')
+    if (writeShot !== null) writeShot.remove()
     return
   }
 
@@ -374,6 +514,14 @@ function boot() {
   /* ------------------------------------------------------------------ */
 
   var results = []
+  var observed = {
+    toolbarHeight: null,
+    previewHeight: null,
+    shortPreviewHeight: null,
+    shortBodyHeight: null,
+    attachmentBand: null,
+    attachmentPanelTop: null,
+  }
   var output = document.getElementById('e2e-results')
 
   function record(name, error) {
@@ -400,57 +548,407 @@ function boot() {
     }
   }
 
-  check('默认 Write：切换入口可见、Write 高亮、没有预览节点', function () {
-    assert(rightMount.querySelector('[data-dsh-md-mode-switch]') !== null, '找不到切换控件')
-    var write = switchOf('write')
-    var preview = switchOf('preview')
-    assert(write !== null && preview !== null, '缺少 Write / Preview 入口')
+  function expectedPadding() {
+    var toolbar = toolbarNode()
+    var height = toolbar === null ? 30 : Math.round(toolbar.getBoundingClientRect().height)
+    return (height + 6) + 'px'
+  }
+
+  /* ---- 结构 / 视觉 ---- */
+
+  check('默认 Write：工具栏可见、9 个格式按钮、右侧 Write/Preview 高亮正确、无预览节点', function () {
+    var node = toolbarNode()
+    assert(node !== null, '找不到格式工具栏')
+    assertEqual(node.getAttribute('role'), 'toolbar')
+    assert(node.getAttribute('aria-label').length > 0, '工具栏必须有 aria-label')
+    var tools = overlayMount.querySelectorAll('[data-dsh-md-tool]')
+    assertEqual(tools.length, 9, '必须有 9 个格式按钮')
+    var expected = ['heading', 'bold', 'italic', 'code', 'quote', 'link', 'unordered', 'ordered', 'task']
+    for (var index = 0; index < expected.length; index++) {
+      assertEqual(tools[index].getAttribute('data-dsh-md-tool'), expected[index])
+      assert(tools[index].getAttribute('aria-label').length > 0, '缺少 aria-label: ' + expected[index])
+      assert(tools[index].getAttribute('title').length > 0, '缺少 tooltip: ' + expected[index])
+      assertEqual(tools[index].tagName, 'BUTTON', '格式按钮必须是 button')
+      assertEqual(tools[index].getAttribute('type'), 'button')
+      assertEqual(tools[index].disabled, false, '草稿通道可用时按钮必须可点')
+      assert(tools[index].querySelector('svg') !== null, '按钮缺少内联 SVG 图标: ' + expected[index])
+    }
+    assert(overlayMount.querySelector('[data-dsh-md-tool-sep]') !== null, '缺少竖线分组')
+    var write = modeButton('toolbar', 'write')
+    var preview = modeButton('toolbar', 'preview')
+    assert(write !== null && preview !== null, '缺少 Write / Preview 切换')
     assertEqual(write.textContent, 'Write')
     assertEqual(preview.textContent, 'Preview')
-    assertEqual(write.getAttribute('aria-pressed'), 'true', '默认应高亮 Write')
+    assertEqual(write.getAttribute('aria-pressed'), 'true', '默认必须高亮 Write')
     assertEqual(preview.getAttribute('aria-pressed'), 'false')
-    assertEqual(previewNode(), null, 'Write 模式不得渲染任何预览节点')
-    assertEqual(overlayMount.childNodes.length, 0, 'Write 模式 overlay 槽必须是空容器')
-    assertEqual(write.tagName, 'BUTTON', '切换入口必须是 button')
-    assertEqual(write.getAttribute('type'), 'button', 'type 必须是 button，绝不提交表单')
+    observed.toolbarHeight = Math.round(node.getBoundingClientRect().height)
+    assertEqual(rightMount.childNodes.length, 0, '底部工具行不得再有独立切换控件')
+    assertEqual(previewNode(), null, 'Write 模式不得渲染预览节点')
+    assertEqual(overlayMount.querySelector('[data-dsh-md-preview]'), null)
   })
 
-  check('增强形态：不改编辑器 DOM / 样式（只读增强）', function () {
-    assertEqual(editor.style.top, '', '不得改编辑器样式')
-    assertEqual(editor.style.height, '', '不得改编辑器样式')
+  check('键盘可达：按钮可聚焦，且不吞 Enter（不是 tabindex=-1 的假按钮）', function () {
+    var button = toolButton('bold')
+    assertEqual(button.tabIndex, 0, '格式按钮必须可 Tab 聚焦')
+    button.focus()
+    assertEqual(document.activeElement, button, '格式按钮必须能获得焦点')
+    composerInput.focus()
+    var enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    composerInput.dispatchEvent(enter)
+    assertEqual(enter.defaultPrevented, false, '插件不得在 document 级拦截 Enter')
+    assertEqual(sendCount, 0, '工具栏不得拦截 Enter/发送')
+  })
+
+  check('几何：工具栏在编辑器上方、不遮挡正文、不压发送按钮、不越出卡片', function () {
+    var node = toolbarNode()
+    var toolbarRect = node.getBoundingClientRect()
+    var editorRect = editor.getBoundingClientRect()
+    var inputRect = composerInput.getBoundingClientRect()
+    var sendRect = sendButton.getBoundingClientRect()
+    var cardRect = card.getBoundingClientRect()
+    assert(toolbarRect.bottom <= inputRect.top + 1, '工具栏不得遮挡正文: ' + toolbarRect.bottom + ' vs ' + inputRect.top)
+    assert(toolbarRect.top >= editorRect.top - 1, '工具栏必须贴在编辑器内容顶部: ' + toolbarRect.top + ' vs ' + editorRect.top)
+    assertEqual(rectsOverlap(toolbarRect, sendRect), false, '工具栏不得压住发送按钮')
+    assert(toolbarRect.left >= cardRect.left - 1 && toolbarRect.right <= cardRect.right + 1, '工具栏不得越出 composer 卡片')
+    assertEqual(editor.style.paddingTop, expectedPadding(), '编辑器必须为工具栏让出空间（padding-top）')
+    // 缺陷 1：工具栏顶部两角必须与卡片圆角一致（否则卡片圆角外会露出直角深色块）
+    var cardStyle = window.getComputedStyle(card)
+    var toolbarStyle = window.getComputedStyle(node)
+    assert(parseFloat(toolbarStyle.borderTopLeftRadius) > 0, '工具栏左上角必须有圆角（不得是直角）')
+    assertEqual(toolbarStyle.borderTopLeftRadius, cardStyle.borderTopLeftRadius, '工具栏左上圆角必须等于卡片圆角')
+    assertEqual(toolbarStyle.borderTopRightRadius, cardStyle.borderTopRightRadius, '工具栏右上圆角必须等于卡片圆角')
     assertEqual(composerInput.style.display, '', '不得 display:none 编辑器')
     assertEqual(composerInput.getAttribute('contenteditable'), 'true', '不得改 contenteditable')
-    assertEqual(composerInput.getAttribute('data-composer-input'), '', '编辑器语义锚点必须保持')
+    assertEqual(editor.style.top, '', '不得改编辑器定位')
+    assertEqual(editor.style.transform, '', '不得改编辑器 transform')
   })
 
-  check('进入 Preview：草稿渲染 + 面板精确覆盖编辑器盒子，不压发送按钮', function () {
-    syncDraft(SAMPLE)
-    panelView.flush()
-    composerInput.focus()
-    assertEqual(document.activeElement, composerInput, '前置：焦点在编辑器')
-    switchOf('preview').click()
+  check('增强形态：草稿内容始终由宿主通道持有（不直接改 contenteditable）', function () {
+    syncDraft('固定草稿')
+    flushAll()
+    assertEqual(composerInput.textContent, '固定草稿')
+    assertEqual(inputState.draft, '固定草稿')
+    assertEqual(channel.draft, '固定草稿')
+    var bold = toolButton('bold')
+    assertEqual(bold.disabled, false)
+  })
 
+  /* ---- 插入行为（走真实通道） ---- */
+
+  check('无选区插入：粗体/斜体/行内代码/链接写入空标记对（光标在标记中间）', function () {
+    syncDraft('')
+    selectRange(0, 0)
+    flushAll()
+    clickTool('bold')
+    assertEqual(channel.draft, '****')
+    assertEqual(channel.start, 2, '光标必须落在 ** 与 ** 之间，直接打字即写进粗体')
+    assertEqual(inputState.draft, '****')
+    assertEqual(setDraftCalls.length, 0, '不得用 setDraft 回填')
+
+    syncDraft('')
+    selectRange(0, 0)
+    flushAll()
+    clickTool('italic')
+    assertEqual(channel.draft, '**')
+    assertEqual(channel.start, 1, '光标必须落在 * 与 * 之间')
+    syncDraft('')
+    selectRange(0, 0)
+    flushAll()
+    clickTool('code')
+    assertEqual(channel.draft, '``')
+    assertEqual(channel.start, 1, '光标必须落在反引号中间')
+    syncDraft('')
+    selectRange(0, 0)
+    flushAll()
+    clickTool('link')
+    assertEqual(channel.draft, '[](url)')
+    assertEqual(channel.start, 1, '链接插入后光标应停在 [ 之后')
+  })
+
+  check('空标记对 toggle：再次点击删除整对；斜体不得破坏粗体的 **', function () {
+    syncDraft('')
+    selectRange(0, 0)
+    flushAll()
+    clickTool('bold')
+    clickTool('bold')
+    assertEqual(channel.draft, '', '光标在 **|** 中间再点粗体必须删除整对')
+    assertEqual(setDraftCalls.length, 0, '不得用 setDraft 回填')
+
+    syncDraft('')
+    selectRange(0, 0)
+    flushAll()
+    clickTool('italic')
+    clickTool('italic')
+    assertEqual(channel.draft, '', '光标在 *|* 中间再点斜体必须删除整对')
+
+    syncDraft('')
+    selectRange(0, 0)
+    flushAll()
+    clickTool('code')
+    clickTool('code')
+    assertEqual(channel.draft, '', '光标在 `|` 中间再点行内代码必须删除整对')
+
+    syncDraft('')
+    selectRange(0, 0)
+    flushAll()
+    clickTool('link')
+    clickTool('link')
+    assertEqual(channel.draft, '', '光标在 [|](url) 里再点链接必须删除整段链接')
+
+    syncDraft('')
+    selectRange(0, 0)
+    flushAll()
+    clickTool('bold')
+    clickTool('italic')
+    assertEqual(channel.draft, '******', '斜体必须插入自己的一对 *，不得删除粗体标记')
+    assertEqual(channel.draft.slice(0, 2), '**', '粗体开始标记必须保留')
+    assertEqual(channel.draft.slice(-2), '**', '粗体结束标记必须保留')
+    syncDraft('')
+    flushAll()
+  })
+
+  check('无选区插入：标题/引用/无序/有序/任务写入对应前缀', function () {
+    var cases = [
+      { action: 'heading', expected: '# ' },
+      { action: 'quote', expected: '> ' },
+      { action: 'unordered', expected: '- ' },
+      { action: 'ordered', expected: '1. ' },
+      { action: 'task', expected: '- [ ] ' },
+    ]
+    for (var index = 0; index < cases.length; index++) {
+      syncDraft('')
+      selectRange(0, 0)
+      flushAll()
+      clickTool(cases[index].action)
+      assertEqual(channel.draft, cases[index].expected, cases[index].action + ' 插入结果不对')
+    }
+  })
+
+  check('标题循环：当前行 H1 → H2 → H3 → 无，其他行不动', function () {
+    syncDraft('第一行\n目标行\n第三行')
+    selectRange(4, 4)
+    flushAll()
+    var levels = ['# 目标行', '## 目标行', '### 目标行', '目标行']
+    for (var index = 0; index < levels.length; index++) {
+      clickTool('heading')
+      assertEqual(channel.draft.split('\n')[1], levels[index], '标题循环第 ' + (index + 1) + ' 步不对')
+    }
+    assertEqual(channel.draft.split('\n')[0], '第一行')
+    assertEqual(channel.draft.split('\n')[2], '第三行')
+  })
+
+  check('有选区包裹：粗体包裹选区、再次点击取消（toggle）', function () {
+    syncDraft('abc def')
+    selectRange(0, 3)
+    flushAll()
+    clickTool('bold')
+    assertEqual(channel.draft, '**abc** def')
+    selectRange(0, 7)
+    flushAll()
+    clickTool('bold')
+    assertEqual(channel.draft, 'abc def', '再次点击必须取消包裹')
+    assertEqual(setDraftCalls.length, 0)
+  })
+
+  check('行前缀 toggle：引用/无序/有序/任务对多行选区逐行加/去前缀（跳过空行）', function () {
+    var cases = [
+      { action: 'quote', expected: '> 甲\n\n> 乙' },
+      { action: 'unordered', expected: '- 甲\n\n- 乙' },
+      { action: 'ordered', expected: '1. 甲\n\n1. 乙' },
+      { action: 'task', expected: '- [ ] 甲\n\n- [ ] 乙' },
+    ]
+    for (var index = 0; index < cases.length; index++) {
+      syncDraft('甲\n\n乙')
+      selectRange(0, 4)
+      flushAll()
+      clickTool(cases[index].action)
+      assertEqual(channel.draft, cases[index].expected, cases[index].action + ' 逐行加前缀不对')
+      selectRange(0, channel.draft.length)
+      flushAll()
+      clickTool(cases[index].action)
+      assertEqual(channel.draft, '甲\n\n乙', cases[index].action + ' 再次点击必须去掉前缀')
+    }
+  })
+
+  check('插入不触发发送、不丢草稿；发送内容始终是原始 Markdown', function () {
+    var before = sendCount
+    syncDraft('**已加粗** 正文')
+    selectRange(0, 0)
+    flushAll()
+    clickTool('italic')
+    clickTool('code')
+    assertEqual(sendCount, before, '格式操作不得触发发送')
+    sendButton.click()
+    assertEqual(sendCount, before + 1, '发送按钮必须仍然工作')
+    assert(sendLog.textContent.indexOf('**已加粗**') >= 0, '发送内容必须原样保留草稿里的 Markdown')
+    assert(sendLog.textContent.indexOf('正文') >= 0, '发送内容不得丢正文')
+    assertEqual(sendLog.textContent.indexOf('<strong'), -1, '发送内容不得是渲染后的 HTML')
+  })
+
+  check('引用卡片保护：选区包含引用时不写入、不破坏卡片', function () {
+    var savedOccurrences = inputState.occurrences
+    inputState.occurrences = [{ offset: 3, length: 4, label: 'FILE', source: 'file', ref: 'x' }]
+    syncDraft('ab FILE cd')
+    selectRange(0, 9)
+    flushAll()
+    var before = channel.draft
+    clickTool('bold')
+    assertEqual(channel.draft, before, '含引用卡片的选区不得被替换')
+    inputState.occurrences = savedOccurrences
+    syncDraft('')
+    flushAll()
+  })
+
+  /* ---- Write / Preview 联动 ---- */
+
+  check('进入 Preview：工具栏隐藏、让位 padding 保留、面板覆盖「让位区+编辑器」且头部保留切换', function () {
+    syncDraft(SAMPLE)
+    selectRange(0, 0)
+    flushAll()
+    composerInput.focus()
+    assert(toolbarNode() !== null, '前置：Write 模式工具栏可见')
+    var writeButton = modeButton('toolbar', 'preview')
+    writeButton.click()
+    flushAll()
+
+    assertEqual(toolbarNode(), null, 'Preview 模式下工具栏必须隐藏（零 DOM）')
+    assertEqual(editor.style.paddingTop, expectedPadding(), 'Preview 模式下必须保留让位 padding（承载切换行）')
     var node = previewNode()
-    assert(node !== null, '进入 Preview 后必须出现预览面板')
-    assertEqual(switchOf('preview').getAttribute('aria-pressed'), 'true', 'Preview 必须高亮')
-    assertEqual(switchOf('write').getAttribute('aria-pressed'), 'false')
-    assert(document.activeElement !== composerInput, '进入 Preview 必须让编辑器失焦')
+    assert(node !== null, 'Preview 模式必须渲染预览面板')
+    assert(node.querySelector('[data-dsh-md-mode="write"]') !== null, '预览面板头部必须保留切回 Write 的入口')
+    assertEqual(document.activeElement === composerInput, false, '进入 Preview 必须让编辑器失焦')
 
     var previewRect = node.getBoundingClientRect()
+    observed.previewHeight = previewRect.height
     var editorRect = editor.getBoundingClientRect()
+    var inputRect = composerInput.getBoundingClientRect()
     var sendRect = sendButton.getBoundingClientRect()
-    assert(Math.abs(previewRect.top - editorRect.top) <= 1.5, '预览顶部必须与编辑器顶部对齐: ' + previewRect.top + ' vs ' + editorRect.top)
-    assert(Math.abs(previewRect.height - editorRect.height) <= 1.5, '预览高度必须等于编辑器盒子: ' + previewRect.height + ' vs ' + editorRect.height)
-    assert(previewRect.bottom <= sendRect.top + 1, '预览不得压住发送按钮')
-    assertEqual(rectsOverlap(previewRect, sendRect), false, '预览与发送按钮不得相交')
+    var headNode = node.querySelector('[data-dsh-md-preview-head]')
+    var headRect = headNode.getBoundingClientRect()
+    assert(Math.abs(previewRect.top - inputRect.top) <= 1.5, '预览顶部必须与正文顶部对齐（附件可见、只盖正文）')
+    assert(Math.abs(previewRect.bottom - editorRect.bottom) <= 1.5, '预览底部必须与编辑器盒子底部对齐（不压发送按钮）')
+    assertEqual(rectsOverlap(previewRect, sendRect), false, '预览不得压住发送按钮')
+    // 头部切换行在面板上方的让位区里：不占正文高度
+    assert(headNode.getAttribute('data-dsh-md-preview-head-floating') === '1', '头部必须浮动到让位区')
+    assert(Math.abs(headRect.bottom - previewRect.top) <= 1.5, '浮动头部底部必须紧贴面板顶部')
+    assert(Math.abs(headRect.top - editorRect.top) <= 1.5, '浮动头部必须落在让位区（编辑器盒子顶部）')
+    assert(headRect.height <= Math.abs(inputRect.top - editorRect.top) + 1.5, '头部高度不得大于让位区')
 
     var body = node.querySelector('[data-dsh-md-preview-body]')
     assert(body !== null, '缺少预览正文')
+    assert(Math.abs(body.getBoundingClientRect().height - previewRect.height) <= 7, '正文应占满面板（头部不占正文高度）')
     var selectors = ['h1', 'ul li', 'table th', 'pre', 'a[href="https://example.com"]', 'details', 'summary', 'kbd', 'code']
     for (var index = 0; index < selectors.length; index++) {
       assert(body.querySelector(selectors[index]) !== null, '预览缺少元素 ' + selectors[index])
     }
-    assert(body.textContent.indexOf('预览标题') >= 0, '预览缺少标题文本')
+  })
+
+  check('单行草稿进入 Preview：让位区承载切换行，body 至少一行可读，不压发送按钮', function () {
+    // 前置：回到 Write（上一个用例结束时可能停在 Preview）
+    if (toolbarNode() === null) {
+      var back = modeButton('panel', 'write')
+      assert(back !== null, '前置：缺少切回 Write 的入口')
+      back.click()
+      flushAll()
+    }
+    syncDraft('一行**粗体**草稿')
+    selectRange(0, 0)
+    flushAll()
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    var node = previewNode()
+    assert(node !== null, '单行草稿也必须渲染预览面板')
+    var panelRect = node.getBoundingClientRect()
+    var headRect = node.querySelector('[data-dsh-md-preview-head]').getBoundingClientRect()
+    var bodyRect = node.querySelector('[data-dsh-md-preview-body]').getBoundingClientRect()
+    var editorRect = editor.getBoundingClientRect()
+    var inputRect = composerInput.getBoundingClientRect()
+    var sendRect = sendButton.getBoundingClientRect()
+    observed.shortPreviewHeight = panelRect.height
+    observed.shortBodyHeight = bodyRect.height
+    assert(panelRect.height >= 22, '面板高度必须至少容纳一行正文: panel=' + panelRect.height)
+    assert(bodyRect.height >= 20, '正文区域必须可见（不是被头部吃光）: ' + bodyRect.height)
+    assert(bodyRect.top >= panelRect.top - 1, '正文必须在面板内、从面板顶部开始')
+    assert(headRect.bottom <= panelRect.top + 1, '切换行必须在正文上方（让位区里），不占正文高度')
+    assert(Math.abs(panelRect.top - inputRect.top) <= 1.5, '单行草稿面板顶部必须对齐正文顶部')
+    assert(Math.abs(panelRect.bottom - editorRect.bottom) <= 1.5, '面板底部不得越过编辑器盒子: ' + panelRect.bottom + ' vs ' + editorRect.bottom)
+    assertEqual(rectsOverlap(panelRect, sendRect), false, '面板不得压住发送按钮')
+    assert(bodyRect.top + bodyRect.height <= panelRect.bottom + 1, 'body 不得溢出面板')
+    assert(node.textContent.indexOf('粗体') >= 0, '单行草稿的预览内容必须可读')
+    // 恢复长草稿的 Preview 状态，供后续样式/往返用例使用
+    syncDraft(SAMPLE)
+    flushAll()
+  })
+
+  check('附件占位：工具栏固定在卡片顶部、附件在工具栏下方、正文不被遮挡，Preview 只盖正文', function () {
+    // 前置：Write 模式
+    if (toolbarNode() === null) {
+      var back = modeButton('panel', 'write')
+      assert(back !== null, '前置：缺少切回 Write 的入口')
+      back.click()
+      flushAll()
+    }
+    syncDraft('一行**粗体**草稿')
+    flushAll()
+    attachmentsRail.hidden = false
+    // 附件出现会改变卡片布局：切一次 Preview 再回来，触发工具栏重新测量（等价于真实 ResizeObserver 回调）
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    modeButton('panel', 'write').click()
+    flushAll()
+
+    var toolbar = toolbarNode()
+    assert(toolbar !== null, 'Write 模式工具栏必须可见')
+    var toolbarRect = toolbar.getBoundingClientRect()
+    var railRect = attachmentsRail.getBoundingClientRect()
+    var railPadding = parseFloat(window.getComputedStyle(attachmentsRail).paddingTop)
+    var editorRect = editor.getBoundingClientRect()
+    var inputRect = composerInput.getBoundingClientRect()
+    var sendRect = sendButton.getBoundingClientRect()
+    observed.attachmentBand = railPadding
+    assert(railPadding >= 30, '附件条必须获得让位 padding: ' + railPadding)
+    assert(Math.abs(toolbarRect.top - railRect.top) <= 1.5, '工具栏必须固定在卡片内容顶部（不随附件下移）: ' + toolbarRect.top + ' vs ' + railRect.top)
+    assert(toolbarRect.bottom <= railRect.top + railPadding + 1, '工具栏底部不得进入附件内容区')
+    assert(Math.abs(railPadding - (2 + toolbarRect.height + 6)) <= 1.5, '附件条让位必须等于工具栏高度 + 间距（含 rail 自身 2px padding）: ' + railPadding)
+    assertEqual(editor.style.paddingTop, '', '有附件时让位 padding 必须移到附件条上（滚动盒不再加）')
+    assert(railRect.bottom <= editorRect.top + 1, '附件条必须在正文上方: ' + railRect.bottom + ' vs ' + editorRect.top)
+    assert(inputRect.top >= railRect.bottom - 1, '正文不得被附件条覆盖')
+
+    // Preview：面板只盖正文，附件仍然可见，切换行回到顶部让位区
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    var node = previewNode()
+    assert(node !== null, 'Preview 模式必须渲染预览面板')
+    var panelRect = node.getBoundingClientRect()
+    var headRect = node.querySelector('[data-dsh-md-preview-head]').getBoundingClientRect()
+    var bodyRect = node.querySelector('[data-dsh-md-preview-body]').getBoundingClientRect()
+    var previewInputRect = composerInput.getBoundingClientRect()
+    var previewEditorRect = editor.getBoundingClientRect()
+    var previewSendRect = sendButton.getBoundingClientRect()
+    observed.attachmentPanelTop = panelRect.top
+    assert(panelRect.top >= railRect.bottom - 1, '预览面板不得盖住附件: ' + panelRect.top + ' vs ' + railRect.bottom)
+    assert(Math.abs(panelRect.top - previewInputRect.top) <= 1.5, '面板顶部必须对齐正文顶部')
+    assert(Math.abs(panelRect.bottom - previewEditorRect.bottom) <= 1.5, '面板底部不得越过编辑器盒子')
+    assertEqual(rectsOverlap(panelRect, previewSendRect), false, '面板不得压住发送按钮')
+    assert(bodyRect.height >= 20, '正文至少保留一行可读: ' + bodyRect.height)
+    assert(headRect.bottom <= panelRect.top + 1, '切换行必须在正文上方（让位区里）')
+    assert(headRect.top <= railRect.top + 1, '切换行必须在附件上方（卡片顶部让位区）: ' + headRect.top + ' vs ' + railRect.top)
+
+    // 恢复：切回 Write、隐藏附件，并再同步一次让 padding 回到滚动盒
+    modeButton('panel', 'write').click()
+    flushAll()
+    attachmentsRail.hidden = true
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    modeButton('panel', 'write').click()
+    flushAll()
+    assertEqual(attachmentsRail.style.paddingTop, '', '隐藏附件后必须按快照还原附件条 padding')
+    assertEqual(editor.style.paddingTop, expectedPadding(), '没有附件时让位必须回到滚动盒')
+    // 恢复长草稿的 Preview 状态，供后续样式/往返用例使用
+    syncDraft(SAMPLE)
+    flushAll()
+    modeButton('toolbar', 'preview').click()
+    flushAll()
   })
 
   check('预览样式与消息渲染同源（表格边框 / 代码块背景 / 链接下划线）', function () {
@@ -458,45 +956,39 @@ function boot() {
     var style = window.getComputedStyle(body.querySelector('table'))
     assertEqual(style.borderCollapse, 'collapse', '表格必须 collapse')
     var cell = window.getComputedStyle(body.querySelector('th'))
-    assert(parseFloat(cell.borderTopWidth) > 0, '单元格必须有边框: ' + cell.borderTopWidth)
+    assert(parseFloat(cell.borderTopWidth) > 0, '单元格必须有边框')
     var pre = window.getComputedStyle(body.querySelector('pre'))
-    assert(pre.backgroundColor !== '' && pre.backgroundColor !== 'rgba(0, 0, 0, 0)', '代码块必须有背景色: ' + pre.backgroundColor)
+    assert(pre.backgroundColor !== '' && pre.backgroundColor !== 'rgba(0, 0, 0, 0)', '代码块必须有背景色')
     var link = window.getComputedStyle(body.querySelector('a'))
-    assert(link.textDecoration.indexOf('underline') >= 0, '链接必须带下划线: ' + link.textDecoration)
+    assert(link.textDecoration.indexOf('underline') >= 0, '链接必须带下划线')
   })
 
-  check('Preview → Write：草稿逐字符一致、焦点回到编辑器、预览节点消失', function () {
+  check('Preview → Write：草稿逐字符一致、焦点回到编辑器、工具栏与让位恢复', function () {
     var before = composerInput.textContent
-    switchOf('write').click()
+    var write = modeButton('panel', 'write')
+    assert(write !== null, '缺少切回 Write 的入口')
+    write.click()
+    flushAll()
     assertEqual(previewNode(), null, '回到 Write 后预览节点必须消失')
-    assertEqual(overlayMount.childNodes.length, 0, 'overlay 槽必须清空')
-    assertEqual(composerInput.textContent, before, '草稿必须逐字符一致')
-    assertEqual(inputState.draft, before, '草稿状态必须逐字符一致')
+    assertEqual(channel.draft, before, '草稿必须逐字符一致')
     assertEqual(document.activeElement, composerInput, '回到 Write 必须把焦点交还编辑器')
     assert(focusCalls >= 1, '必须走宿主 input.for(actx).focus() 通道')
-    assertEqual(sendCount, 0, '切换模式不得触发发送')
-  })
-
-  check('Write 模式可继续输入；发送提交原始 Markdown 文本', function () {
-    composerInput.focus()
-    composerInput.textContent = inputState.draft + '\n新加的一行'
-    syncDraft(composerInput.textContent)
-    panelView.flush()
-    toggleView.flush()
-    sendButton.click()
-    assertEqual(sendCount, 1, '发送按钮必须工作')
-    assert(sendLog.textContent.indexOf('新加的一行') >= 0, '提交内容必须是原始 Markdown 文本')
-    assertEqual(sendLog.textContent.indexOf('<h1'), -1, '提交内容不得是渲染后的 HTML')
+    assert(toolbarNode() !== null, '回到 Write 必须恢复工具栏')
+    assertEqual(editor.style.paddingTop, expectedPadding(), '回到 Write 必须重新让位')
+    assertEqual(sendCount >= 1, true)
   })
 
   check('Preview 模式下 Enter 不触发发送、也不改变草稿', function () {
-    switchOf('preview').click()
-    var before = inputState.draft
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    var beforeCount = sendCount
+    var beforeDraft = channel.draft
     previewNode().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    assertEqual(sendCount, 1, 'Preview 模式不得额外发送')
-    assertEqual(inputState.draft, before, 'Preview 模式不得改变草稿')
-    switchOf('write').click()
+    assertEqual(sendCount, beforeCount, 'Preview 模式不得额外发送')
+    assertEqual(channel.draft, beforeDraft, 'Preview 模式不得改变草稿')
+    modeButton('panel', 'write').click()
+    flushAll()
   })
 
   check('XSS 负向：script / 事件属性 / javascript: 链接在预览里被剔除', function () {
@@ -514,8 +1006,9 @@ function boot() {
       '',
       '**安全内容**',
     ].join('\n'))
-    panelView.flush()
-    switchOf('preview').click()
+    flushAll()
+    modeButton('toolbar', 'preview').click()
+    flushAll()
     var node = previewNode()
     var body = node.querySelector('[data-dsh-md-preview-body]')
     if (body === null) body = node
@@ -529,59 +1022,84 @@ function boot() {
     }
     assertEqual(window.__xss, 0, 'XSS 载荷不得执行')
     assert(body.textContent.indexOf('安全内容') >= 0, '安全内容必须仍然渲染')
-    switchOf('write').click()
+    modeButton('panel', 'write').click()
+    flushAll()
   })
 
   check('空草稿进入 Preview：显示空态提示且不残留旧内容', function () {
     syncDraft('**旧内容**')
-    panelView.flush()
-    switchOf('preview').click()
+    flushAll()
+    modeButton('toolbar', 'preview').click()
+    flushAll()
     assert(previewNode().querySelector('[data-dsh-md-preview-body]') !== null, '前置：先有正文')
     syncDraft('   ')
-    panelView.flush()
+    flushAll()
     var node = previewNode()
     var empty = node.querySelector('[data-dsh-md-preview-empty]')
     assert(empty !== null, '空草稿必须显示空态提示')
     assert(empty.textContent.length > 0, '空态提示不能为空')
     assertEqual(node.querySelector('[data-dsh-md-preview-body]'), null, '空态不得残留旧正文')
     assertEqual(node.textContent.indexOf('旧内容'), -1, '旧内容不得残留')
-    switchOf('write').click()
+    modeButton('panel', 'write').click()
+    flushAll()
   })
 
   check('预览面板只挂在 overlay 槽里（不外泄、不动 React 之外的结构）', function () {
     syncDraft('## 标题')
-    panelView.flush()
-    switchOf('preview').click()
+    flushAll()
+    modeButton('toolbar', 'preview').click()
+    flushAll()
     var node = previewNode()
     assert(node !== null)
-    assertEqual(node.parentElement, overlayMount, '预览必须由 overlay 槽挂载')
+    assertEqual(node.parentElement, panelMount, '预览必须由 overlay 槽的挂载点承载')
+    assertEqual(panelMount.parentElement, overlayMount, '预览必须仍在 overlay 槽的容器内')
     assertEqual(node.parentElement.closest('[data-composer-overlay]') !== null, true, '预览必须仍在 composer overlay 锚点内')
     assertEqual(document.querySelectorAll('[data-dsh-md-preview]').length, 1, '整页只能有一个预览节点')
-    switchOf('write').click()
+    modeButton('panel', 'write').click()
+    flushAll()
   })
 
-  check('卸载可逆：切换入口 / 预览节点 / 样式 / 根属性全部消失', function () {
+  check('模式切换不触发发送、不写回草稿', function () {
+    var before = sendCount
+    var draft = channel.draft
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    modeButton('panel', 'write').click()
+    flushAll()
+    assertEqual(sendCount, before, '切换模式不得触发发送')
+    assertEqual(channel.draft, draft, '切换模式不得改变草稿')
+    assertEqual(setDraftCalls.length, 0, '任何时刻都不得 setDraft 回填')
+  })
+
+  check('卸载可逆：工具栏 / 预览节点 / 让位 padding / 样式 / 根属性全部还原', function () {
     syncDraft('## 标题')
-    panelView.flush()
-    switchOf('preview').click()
-    assert(previewNode() !== null, '前置：预览已打开')
-    toggleView.unmount()
+    flushAll()
+    assert(toolbarNode() !== null, '前置：工具栏可见')
+    var inlineBefore = editor.getAttribute('style') || ''
+    assert(inlineBefore.indexOf('padding-top') >= 0, '前置：编辑器已让位')
+    toolbarView.unmount()
     panelView.unmount()
     disposePlugin()
 
-    assertEqual(document.querySelectorAll('[data-dsh-md-mode-switch]').length, 0, '切换入口必须消失')
-    assertEqual(document.querySelectorAll('[data-dsh-md-preview]').length, 0, '预览节点必须消失')
+    assertEqual(toolbarNode(), null, '工具栏节点必须消失')
+    assertEqual(previewNode(), null, '预览节点必须消失')
+    assertEqual(document.querySelectorAll('[data-dsh-md-mode-switch]').length, 0, '切换控件必须消失')
+    assertEqual(editor.style.paddingTop, '', '编辑器 padding 必须按快照还原')
+    assertEqual(composerInput.getAttribute('contenteditable'), 'true', '编辑器 contenteditable 必须保持原样')
     assertEqual(document.documentElement.hasAttribute('data-dsh-md-session'), false, '根属性必须移除')
     assertEqual(document.querySelectorAll('style[data-plugin="dsh-markdown-session"]').length, 0, '注入样式必须移除')
-    assertEqual(editor.style.top, '', '编辑器样式不得被改写')
-    assertEqual(composerInput.getAttribute('contenteditable'), 'true', '编辑器 contenteditable 必须保持原样')
   })
 
   output.textContent = JSON.stringify({
     total: results.length,
     results: results,
     theme: document.documentElement.getAttribute('data-theme'),
-    previewHeight: previewNode() === null ? null : previewNode().getBoundingClientRect().height,
+    toolbarHeight: observed.toolbarHeight,
+    previewHeight: observed.previewHeight,
+    shortPreviewHeight: observed.shortPreviewHeight,
+    shortBodyHeight: observed.shortBodyHeight,
+    attachmentBand: observed.attachmentBand,
+    attachmentPanelTop: observed.attachmentPanelTop,
   })
   output.removeAttribute('hidden')
 }

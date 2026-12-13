@@ -1,7 +1,7 @@
 /**
  * dsh-markdown-session — 浏览器半边（GENERATED FILE，勿手改）。
  * 由 scripts/build.mjs 生成：marked 16.4.2 (MIT) + DOMPurify 3.4.17 (Apache-2.0/MPL-2.0) 内联。
- * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=c74ce4d2424c9f04。
+ * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=27ab29ef50d8b8a5。
  * 许可证：见 vendor/marked.LICENSE.md、vendor/purify.LICENSE 与 README「第三方」小节。
  */
 window.__ModuleLoader__.load({
@@ -2686,15 +2686,14 @@ module.exports = purify_default;
     SVG: 1, MATH: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, TEMPLATE: 1, CANVAS: 1,
   }
 
-  /* ---- 输入框 Write / Preview（GitHub 评论框同款）---- */
-  /** 切换控件注册进 composer 工具栏右侧列表槽（order 997 避开 985/995/996/999 的既有占用）。 */
-  var TOGGLE_SLOT = 'conversation.input.right'
-  /** 预览面板注册进 composer 卡片内的浮层列表槽。 */
+  /* ---- 输入框 Markdown 格式工具栏 + Write / Preview（GitHub 评论框同款）---- */
+  /** 格式工具栏与预览面板都注册进 composer 卡片内的浮层列表槽。 */
   var PREVIEW_SLOT = 'conversation.input.overlay'
-  var TOGGLE_ID = 'markdown-write-preview'
   var PREVIEW_ID = 'markdown-preview'
-  var TOGGLE_ORDER = 997
+  var TOOLBAR_ID = 'markdown-format-toolbar'
   var PREVIEW_ORDER = 997
+  /** 工具栏 order 与预览面板（997）协调：先挂工具栏，再挂预览面板。 */
+  var TOOLBAR_ORDER = 996
   var MODE_WRITE = 'write'
   var MODE_PREVIEW = 'preview'
   /** 上游语义锚点（composer 卡片 / 编辑器滚动盒 / contenteditable 本身）。 */
@@ -2703,6 +2702,15 @@ module.exports = purify_default;
   var COMPOSER_INPUT_SELECTOR = '[data-composer-input]'
   /** 按 sessionId 保存模式的上限（主会话 / 侧聊 / 切换过的历史会话）。 */
   var MODE_STORE_LIMIT = 64
+  /** 工具栏与编辑器正文之间的呼吸间距（px）。 */
+  var TOOLBAR_GAP_PX = 6
+  /** 量不到工具栏高度时的兜底高度（px，只有布局未完成时才会用到）。 */
+  var TOOLBAR_FALLBACK_HEIGHT = 30
+  /** 9 个格式动作（顺序与验收判据一致：标题/粗体/斜体/行内代码/引用/链接/无序/有序/任务）。 */
+  var TOOL_ACTIONS = ['heading', 'bold', 'italic', 'code', 'quote', 'link', 'unordered', 'ordered', 'task']
+  /** 竖线分组：链接组之后是列表组（GitHub 同款）。 */
+  var TOOL_SEPARATOR_AFTER = { link: true }
+
   /** 可见文案：Write / Preview 两个词在两种语言下都保持 GitHub 原文，其余提示本地化。 */
   var PREVIEW_COPY = {
     zh: {
@@ -2724,6 +2732,50 @@ module.exports = purify_default;
       empty: 'Nothing to preview yet — write something in Write first.',
       region: 'Draft preview',
       table: 'Markdown table',
+    },
+  }
+
+  /**
+   * 格式工具栏文案。
+   * 无选区时插入的是「空标记对」（`**|**`），没有占位文本可本地化；
+   * 只有链接的 URL 占位（`[|](url)` 里的 `url`）按语义保留。
+   */
+  var FORMAT_COPY = {
+    zh: {
+      group: 'Markdown 格式',
+      tools: {
+        heading: { label: '标题', hint: '标题：当前行在 H1 → H2 → H3 → 无 之间循环' },
+        bold: { label: '粗体', hint: '粗体：选中文字加粗；无选区时插入 **|**（光标在标记中间）' },
+        italic: { label: '斜体', hint: '斜体：选中文字倾斜；无选区时插入 *|*（光标在标记中间）' },
+        code: { label: '行内代码', hint: '行内代码：选中文字用反引号包裹；无选区时插入 `|`' },
+        quote: { label: '引用', hint: '引用：对选区各行加“> ”前缀，再次点击取消' },
+        link: { label: '链接', hint: '链接：选中文字生成 [文字](url)，无选区时插入 [|](url)' },
+        unordered: { label: '无序列表', hint: '无序列表：对选区各行加“- ”前缀，再次点击取消' },
+        ordered: { label: '有序列表', hint: '有序列表：对选区各行加“1. ”前缀，再次点击取消' },
+        task: { label: '任务列表', hint: '任务列表：对选区各行加“- [ ] ”前缀，再次点击取消' },
+      },
+      placeholders: { url: 'url' },
+      refusedChip: '选区包含引用卡片，已跳过格式化以保护引用内容。',
+      refusedChannel: '宿主未提供 insertText 草稿通道，格式工具栏已降级为只读。',
+      refusedInsert: '宿主拒绝了这次插入（草稿已变化或正在发送）。',
+    },
+    en: {
+      group: 'Markdown formatting',
+      tools: {
+        heading: { label: 'Heading', hint: 'Heading: cycles H1 → H2 → H3 → none on the current line' },
+        bold: { label: 'Bold', hint: 'Bold: wraps the selection; inserts **|** (caret in the middle) when collapsed' },
+        italic: { label: 'Italic', hint: 'Italic: wraps the selection; inserts *|* (caret in the middle) when collapsed' },
+        code: { label: 'Inline code', hint: 'Inline code: wraps the selection in backticks; inserts `|` when collapsed' },
+        quote: { label: 'Quote', hint: 'Quote: prefixes every selected line with “> ”, click again to remove' },
+        link: { label: 'Link', hint: 'Link: [text](url) from the selection, or [|](url) when collapsed' },
+        unordered: { label: 'Bulleted list', hint: 'Bulleted list: prefixes every selected line with “- ”, click again to remove' },
+        ordered: { label: 'Numbered list', hint: 'Numbered list: prefixes every selected line with “1. ”, click again to remove' },
+        task: { label: 'Task list', hint: 'Task list: prefixes every selected line with “- [ ] ”, click again to remove' },
+      },
+      placeholders: { url: 'url' },
+      refusedChip: 'The selection contains a reference chip, so formatting was skipped to protect it.',
+      refusedChannel: 'The host exposes no insertText draft channel; the formatting toolbar is read-only.',
+      refusedInsert: 'The host refused this insertion (the draft changed or is being sent).',
     },
   }
 
@@ -2970,6 +3022,111 @@ module.exports = purify_default;
   }
 
   /**
+   * 测量 **正文**（contenteditable）相对 composer 卡片的盒子。
+   * 它是「编辑器盒子」去掉顶部让位 padding 之后的部分，供预览面板把
+   * 「让位区 + 正文区」一起盖住时做坐标换算（见 PreviewPanel）。
+   * 只读：getBoundingClientRect + querySelector。
+   * @returns {{ top: number, height: number, input: Element } | null}
+   */
+  function measureComposerContentBox(card) {
+    try {
+      if (card === null || card === undefined) return null
+      if (typeof card.querySelector !== 'function' || typeof card.getBoundingClientRect !== 'function') return null
+      var input = card.querySelector(COMPOSER_INPUT_SELECTOR)
+      if (input === null || input === undefined) return null
+      if (typeof input.getBoundingClientRect !== 'function') return null
+      var cardRect = card.getBoundingClientRect()
+      var inputRect = input.getBoundingClientRect()
+      if (cardRect === null || cardRect === undefined) return null
+      if (inputRect === null || inputRect === undefined) return null
+      var top = Math.round(inputRect.top - cardRect.top)
+      var height = Math.round(inputRect.height)
+      if (!(height > 0) || !(top >= 0)) return null
+      return { top: top, height: height, input: input }
+    } catch (error) {
+      return null
+    }
+  }
+
+  /** 元素自己有没有布局盒子（display:contents 的槽锚点 rect 为零，需要下钻）。 */
+  function laidOutBoxOf(element) {
+    try {
+      if (element === null || element === undefined || typeof element.getBoundingClientRect !== 'function') return null
+      var rect = element.getBoundingClientRect()
+      if (rect === null || rect === undefined) return null
+      var height = Number(rect.height)
+      if (!isFinite(height) || height <= 0) return null
+      return rect
+    } catch (error) {
+      return null
+    }
+  }
+
+  /**
+   * 在一个槽锚点里找第一个有布局盒子的后代（`display:contents` 的 `[data-slot]`
+   * 包装本身没有尺寸，真正的附件条/附件项是它的子元素）。
+   * @param element - 起始元素
+   * @param depth - 递归深度上限（防御异常结构）
+   * @returns 有非零高度的元素或 null
+   */
+  function firstLaidOutElement(element, depth) {
+    if (laidOutBoxOf(element) !== null) return element
+    var level = depth === undefined ? 0 : depth
+    if (level >= 4) return null
+    var children = element !== null && element !== undefined ? element.children : null
+    if (children === null || children === undefined) return null
+    for (var index = 0; index < children.length; index++) {
+      var found = firstLaidOutElement(children[index], level + 1)
+      if (found !== null) return found
+    }
+    return null
+  }
+
+  /**
+   * 卡片流式内容的起点：`[data-composer-overlay]` 之后、`[data-input-scroll]` 之前，
+   * 第一个真正占位的元素（通常是附件条 `rail`，没有附件时就是编辑器滚动盒本身）。
+   * 工具栏固定在它的顶端（= 卡片内容顶部），让位 padding 也加在它身上：
+   * 这样附件出现在工具栏**下方**，正文再往下，顺序永远是 工具栏 → 附件 → 正文。
+   * 只读结构关系（元素子节点顺序 + display:contents 下钻），不依赖构建 hash 类名。
+   * @returns {Element | null} 流式起点元素
+   */
+  function findComposerFlowStart(card, scroll) {
+    try {
+      if (card === null || card === undefined) return scroll === undefined ? null : scroll
+      var children = card.children
+      if (children === null || children === undefined) return scroll === undefined ? null : scroll
+      for (var index = 0; index < children.length; index++) {
+        var child = children[index]
+        if (child === scroll) break
+        if (child === null || child === undefined) continue
+        // 跳过绝对定位的 overlay 锚点（没有 data 语义时按位置关系也不碍事：它没有布局盒子）
+        if (typeof child.getAttribute === 'function' && child.getAttribute('data-composer-overlay') !== null) continue
+        var candidate = firstLaidOutElement(child)
+        if (candidate !== null) return candidate
+      }
+      return scroll === undefined ? null : scroll
+    } catch (error) {
+      return scroll === undefined ? null : scroll
+    }
+  }
+
+  /** 流式起点元素相对卡片顶部的偏移（px，取整）；量不到返回 null。 */
+  function measureFlowTop(card, flow) {
+    try {
+      if (card === null || card === undefined || flow === null || flow === undefined) return null
+      if (typeof card.getBoundingClientRect !== 'function' || typeof flow.getBoundingClientRect !== 'function') return null
+      var cardRect = card.getBoundingClientRect()
+      var flowRect = flow.getBoundingClientRect()
+      if (cardRect === null || cardRect === undefined || flowRect === null || flowRect === undefined) return null
+      var top = Math.round(flowRect.top - cardRect.top)
+      if (!(top >= 0)) return null
+      return top
+    } catch (error) {
+      return null
+    }
+  }
+
+  /**
    * 进入 Preview 时把焦点从 contenteditable 上撤下来（只 blur，不改编辑器任何属性）。
    * @param activeElement - 通常是 document.activeElement
    * @returns 是否真的 blur 了编辑器
@@ -3022,6 +3179,383 @@ module.exports = purify_default;
       }
       cleanups = []
     }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Markdown 格式动作（纯函数：只算文本，不碰 DOM / 编辑器）             */
+  /* ------------------------------------------------------------------ */
+
+  /** 包裹类动作的标记（无选区时插入一对空标记，光标停在中间）。 */
+  var WRAP_SPECS = {
+    bold: { marker: '**' },
+    italic: { marker: '*' },
+    code: { marker: '`' },
+  }
+  var TASK_PREFIX_RE = /^[-*+]\s+\[[ xX]\]\s+/
+  var LIST_PREFIX_RE = /^[-*+]\s+/
+  var ORDERED_PREFIX_RE = /^\d+[.)]\s+/
+  var QUOTE_PREFIX_RE = /^>\s?/
+  var HEADING_PREFIX_RE = /^(#{1,6})\s+/
+
+  function repeatChar(char, count) {
+    var out = ''
+    for (var index = 0; index < count; index++) out += char
+    return out
+  }
+
+  function clampOffset(value, length) {
+    var number = Number(value)
+    if (!isFinite(number)) return 0
+    if (number < 0) return 0
+    if (number > length) return length
+    return Math.floor(number)
+  }
+
+  /** 光标所在行的行首偏移。 */
+  function lineStartOf(text, offset) {
+    var at = clampOffset(offset, text.length)
+    var index = text.lastIndexOf('\n', at - 1)
+    return index < 0 ? 0 : index + 1
+  }
+
+  /** 光标所在行的行尾偏移（不含换行符）。 */
+  function lineEndOf(text, offset) {
+    var at = clampOffset(offset, text.length)
+    var index = text.indexOf('\n', at)
+    return index < 0 ? text.length : index
+  }
+
+  /**
+   * 选区覆盖的行区间。选区终点恰好落在下一行行首时，最后一行不计入
+   * （与 GitHub 一致：拖到行首不会把下一行也加上前缀）。
+   */
+  function selectedLineRange(text, start, end) {
+    var from = lineStartOf(text, start)
+    var to
+    if (end > start && end === lineStartOf(text, end) && end > 0 && text.charAt(end - 1) === '\n') {
+      to = lineEndOf(text, end - 1)
+    } else {
+      to = lineEndOf(text, Math.max(start, end))
+    }
+    return { from: from, to: to }
+  }
+
+  /** 选区（草稿坐标系）是否与任何引用卡片相交；空区间落在卡片内部也算。 */
+  function rangeIntersectsChip(start, end, occurrences) {
+    if (occurrences === null || occurrences === undefined || occurrences.length === 0) return false
+    for (var index = 0; index < occurrences.length; index++) {
+      var item = occurrences[index]
+      if (item === null || item === undefined) continue
+      var occStart = Number(item.offset)
+      var occLength = Number(item.length)
+      if (!isFinite(occStart) || !isFinite(occLength) || occLength <= 0) continue
+      var occEnd = occStart + occLength
+      if (occEnd > start && occStart < end) return true
+      if (start === end && start > occStart && start < occEnd) return true
+    }
+    return false
+  }
+
+  /**
+   * 草稿坐标（clipboard 投影）→ detect 坐标。
+   * 每个引用卡片在 detect 投影里只占 1 个字符（U+FFFC），因此卡片之后的
+   * 偏移要减去累计膨胀量。没有卡片时是恒等映射。
+   */
+  function clipboardOffsetToDetect(offset, occurrences) {
+    var at = Number(offset)
+    if (!isFinite(at)) at = 0
+    if (occurrences === null || occurrences === undefined || occurrences.length === 0) return at
+    var delta = 0
+    for (var index = 0; index < occurrences.length; index++) {
+      var item = occurrences[index]
+      var occStart = Number(item.offset)
+      var occLength = Number(item.length)
+      if (!isFinite(occStart) || !isFinite(occLength) || occLength <= 0) continue
+      if (at <= occStart) return at - delta
+      if (at < occStart + occLength) return occStart - delta
+      delta += occLength - 1
+    }
+    return at - delta
+  }
+
+  /**
+   * detect 坐标 → 草稿坐标（clipboard 投影），是上面的逆映射。
+   * 端点落在卡片内部时按卡片边界收敛（选区端点不会切开卡片）。
+   */
+  function detectOffsetToClipboard(offset, occurrences) {
+    var at = Number(offset)
+    if (!isFinite(at)) at = 0
+    if (occurrences === null || occurrences === undefined || occurrences.length === 0) return at
+    var delta = 0
+    for (var index = 0; index < occurrences.length; index++) {
+      var item = occurrences[index]
+      var occStart = Number(item.offset)
+      var occLength = Number(item.length)
+      if (!isFinite(occStart) || !isFinite(occLength) || occLength <= 0) continue
+      var detectStart = occStart - delta
+      if (at <= detectStart) return at + delta
+      if (at <= detectStart + 1) return occStart + (at - detectStart) * occLength
+      delta += occLength - 1
+    }
+    return at + delta
+  }
+
+  /** 取出一行的可去除前缀；返回 { prefixLen } 或 null。 */
+  function linePrefixOf(line, action) {
+    var match = null
+    if (action === 'quote') match = line.match(QUOTE_PREFIX_RE)
+    else if (action === 'task') match = line.match(TASK_PREFIX_RE)
+    else if (action === 'ordered') match = line.match(ORDERED_PREFIX_RE)
+    else if (action === 'unordered') {
+      if (TASK_PREFIX_RE.test(line)) return null
+      match = line.match(LIST_PREFIX_RE)
+    }
+    if (match === null) return null
+    return { prefixLen: match[0].length }
+  }
+
+  function linePrefixFor(action) {
+    if (action === 'quote') return '> '
+    if (action === 'unordered') return '- '
+    if (action === 'ordered') return '1. '
+    if (action === 'task') return '- [ ] '
+    return ''
+  }
+
+  /** 行前缀 toggle：全选行都带前缀 → 全部去掉；否则给缺前缀的非空行补上。 */
+  function planLinePrefix(draft, start, end, action) {
+    var range = selectedLineRange(draft, start, end)
+    var block = draft.slice(range.from, range.to)
+    var lines = block.split('\n')
+    var collapsed = start === end
+    var infos = []
+    var index
+    for (index = 0; index < lines.length; index++) infos.push(linePrefixOf(lines[index], action))
+    var allPrefixed = true
+    var anyLine = false
+    for (index = 0; index < lines.length; index++) {
+      if (!collapsed && lines[index].trim() === '') continue
+      anyLine = true
+      if (infos[index] === null) allPrefixed = false
+    }
+    if (!anyLine) allPrefixed = false
+    var prefix = linePrefixFor(action)
+    var next = []
+    for (index = 0; index < lines.length; index++) {
+      var line = lines[index]
+      var info = infos[index]
+      if (allPrefixed) {
+        next.push(info === null ? line : line.slice(info.prefixLen))
+        continue
+      }
+      if (!collapsed && line.trim() === '') {
+        next.push(line)
+        continue
+      }
+      if (info !== null) {
+        next.push(line)
+        continue
+      }
+      next.push(prefix + line)
+    }
+    var text = next.join('\n')
+    if (text === block) return { kind: 'noop', reason: 'unchanged' }
+    return { kind: 'replace', start: range.from, end: range.to, text: text }
+  }
+
+  /** 标题级别循环：无 → H1 → H2 → H3 → 无（只改当前行的前缀）。 */
+  function planHeading(draft, at) {
+    var from = lineStartOf(draft, at)
+    var to = lineEndOf(draft, at)
+    var line = draft.slice(from, to)
+    var match = line.match(HEADING_PREFIX_RE)
+    var level = match === null ? 0 : match[1].length
+    var prefixLen = match === null ? 0 : match[0].length
+    var nextLevel = level <= 0 ? 1 : level === 1 ? 2 : level === 2 ? 3 : 0
+    var nextPrefix = nextLevel === 0 ? '' : repeatChar('#', nextLevel) + ' '
+    return { kind: 'replace', start: from, end: from + prefixLen, text: nextPrefix }
+  }
+
+  /** 斜体的单星号不要和粗体的双星号混在一起（否则会把 **x** 判成 *x*）。 */
+  function starIsIsolated(draft, marker, from, to) {
+    if (marker !== '*') return true
+    if (from > 0 && draft.charAt(from - 1) === '*') return false
+    if (to < draft.length && draft.charAt(to) === '*') return false
+    return true
+  }
+
+  /**
+   * 光标是否正好落在一对**空标记**里（无选区插入后的位置），用于第二次点击 toggle 掉整对标记。
+   *
+   * 关键：必须要求「恰好一对」标记（外侧不是同字符），否则斜体 `*` 会把粗体的 `**` 当成一对
+   * `*` 删掉——`**|**` 点斜体必须保留粗体标记。
+   * @returns {{start:number,end:number}|null} 需要整体删除的区间
+   */
+  function findEmptyMarkerPair(draft, at, marker) {
+    var char = marker.charAt(0)
+    var before = draft.slice(0, at)
+    var after = draft.slice(at)
+    // ① 光标在一对标记中间：**|**
+    if (before.slice(-marker.length) === marker && after.slice(0, marker.length) === marker) {
+      var openAt = at - marker.length
+      var isolatedOpen = openAt <= 0 || draft.charAt(openAt - 1) !== char
+      var isolatedClose = after.length <= marker.length || after.charAt(marker.length) !== char
+      if (isolatedOpen && isolatedClose) return { start: openAt, end: at + marker.length }
+    }
+    // ② 光标紧跟在一对空标记之后：****|
+    if (before.slice(-(marker.length * 2)) === marker + marker) {
+      var pairStart = at - marker.length * 2
+      var isolatedStart = pairStart <= 0 || draft.charAt(pairStart - 1) !== char
+      var isolatedEnd = after.length === 0 || after.charAt(0) !== char
+      if (isolatedStart && isolatedEnd) return { start: pairStart, end: at }
+    }
+    return null
+  }
+
+  /** 包裹类动作：有选区包裹/取消；无选区先用两次 insertText 摆出「空标记对」（光标在中间）。 */
+  function planWrap(action, draft, start, end) {
+    var spec = WRAP_SPECS[action]
+    var marker = spec.marker
+    if (end > start) {
+      var selected = draft.slice(start, end)
+      if (selected.length > marker.length * 2
+        && selected.slice(0, marker.length) === marker
+        && selected.slice(-marker.length) === marker) {
+        return { kind: 'replace', start: start, end: end, text: selected.slice(marker.length, selected.length - marker.length) }
+      }
+      var before = draft.slice(start - marker.length, start)
+      var after = draft.slice(end, end + marker.length)
+      if (start >= marker.length && before === marker && after === marker && starIsIsolated(draft, marker, start, end)) {
+        return { kind: 'replace', start: start - marker.length, end: end + marker.length, text: selected }
+      }
+      return { kind: 'replace', start: start, end: end, text: marker + selected + marker }
+    }
+    var existing = findEmptyMarkerPair(draft, start, marker)
+    if (existing !== null) {
+      return { kind: 'replace', start: existing.start, end: existing.end, text: '' }
+    }
+    return { kind: 'affix', start: start, closing: marker, opening: marker }
+  }
+
+  /** 链接动作：[选区](url) / [|](url)，无选区插入空链接（光标在 `[` 后），再次点击取消整段链接。 */
+  function planLink(draft, start, end, copy) {
+    var url = copy.placeholders.url || 'url'
+    if (end > start) {
+      var selected = draft.slice(start, end)
+      var wrapped = selected.match(/^\[([^\]\n]*)\]\(([^()\n]*)\)$/)
+      if (wrapped !== null) return { kind: 'replace', start: start, end: end, text: wrapped[1] }
+      return { kind: 'replace', start: start, end: end, text: '[' + selected + '](' + url + ')' }
+    }
+    var before = draft.slice(0, start)
+    var after = draft.slice(start)
+    var open = before.lastIndexOf('[')
+    var close = after.indexOf(')')
+    if (open >= 0 && close >= 0) {
+      var inner = draft.slice(open + 1, start)
+      var between = after.slice(0, close + 1)
+      if (/^[^\[\]\n]*$/.test(inner) && /^\]\([^()\n]*\)$/.test(between)) {
+        return { kind: 'replace', start: open, end: start + close + 1, text: inner }
+      }
+    }
+    return { kind: 'affix', start: start, closing: '](' + url + ')', opening: '[' }
+  }
+
+  /**
+   * 规划一次格式动作（纯函数）。
+   * @param action - TOOL_ACTIONS 之一
+   * @param input - { draft, start, end, occurrences, copy }（start/end 为草稿坐标）
+   * @returns {kind:'replace',start,end,text} | {kind:'affix',start,closing,opening} | {kind:'noop'|'refuse',reason}
+   */
+  function planFormat(action, input) {
+    var options = input === null || input === undefined ? {} : input
+    var draft = typeof options.draft === 'string' ? options.draft : ''
+    var start = clampOffset(options.start, draft.length)
+    var end = clampOffset(options.end === undefined ? start : options.end, draft.length)
+    if (end < start) {
+      var swap = start
+      start = end
+      end = swap
+    }
+    var copy = options.copy || FORMAT_COPY.zh
+    if (rangeIntersectsChip(start, end, options.occurrences)) return { kind: 'refuse', reason: 'chip' }
+    if (action === 'heading') return planHeading(draft, start)
+    if (action === 'quote' || action === 'unordered' || action === 'ordered' || action === 'task') {
+      return planLinePrefix(draft, start, end, action)
+    }
+    if (action === 'bold' || action === 'italic' || action === 'code') return planWrap(action, draft, start, end)
+    if (action === 'link') return planLink(draft, start, end, copy)
+    return { kind: 'noop', reason: 'unknown' }
+  }
+
+  /** 读出宿主 revision 守卫过的草稿选区（detect 坐标）。 */
+  function captureInsertionSpan(actions) {
+    if (actions === null || actions === undefined || typeof actions.captureInsertion !== 'function') return null
+    try {
+      var span = actions.captureInsertion()
+      if (span === null || span === undefined) return null
+      if (typeof span.start !== 'number' || typeof span.end !== 'number' || typeof span.draftRev !== 'number') return null
+      return span
+    } catch (error) {
+      return null
+    }
+  }
+
+  /**
+   * 执行规划：走宿主正规草稿通道（captureInsertion + insertText），
+   * 绝不直接改 contenteditable DOM，也不触发发送。
+   * @returns 是否真的改到了草稿
+   */
+  function runFormatPlan(plan, actions, occurrences, warn, captured) {
+    if (plan === null || plan === undefined) return false
+    if (plan.kind === 'noop') return false
+    if (plan.kind === 'refuse') {
+      if (typeof warn === 'function') warn('format-refuse-' + String(plan.reason), '选区包含引用卡片，已跳过格式化。')
+      return false
+    }
+    if (actions === null || actions === undefined || typeof actions.insertText !== 'function'
+      || typeof actions.captureInsertion !== 'function') {
+      if (typeof warn === 'function') warn('format-channel', '宿主未提供 insertText 草稿通道，格式动作已跳过。')
+      return false
+    }
+    var base = captured === null || captured === undefined ? captureInsertionSpan(actions) : captured
+    if (base === null) return false
+    if (plan.kind === 'replace') {
+      var start = clipboardOffsetToDetect(plan.start, occurrences)
+      var end = clipboardOffsetToDetect(plan.end, occurrences)
+      var applied = false
+      try {
+        applied = actions.insertText(plan.text, { start: start, end: end, draftRev: base.draftRev })
+      } catch (error) {
+        applied = false
+      }
+      if (applied !== true && typeof warn === 'function') warn('format-insert', '宿主拒绝了这次插入（草稿已变化或正在发送）。')
+      return applied === true
+    }
+    // affix：先插入闭合标记（光标停在其后），再在它左侧插入开始标记。
+    // 这样插入结束时键盘正好落在一对空标记中间（**|**），可直接继续输入。
+    var at = clipboardOffsetToDetect(plan.start, occurrences)
+    var first = false
+    try {
+      first = actions.insertText(plan.closing, { start: at, end: at, draftRev: base.draftRev })
+    } catch (error) {
+      first = false
+    }
+    if (first !== true) {
+      if (typeof warn === 'function') warn('format-insert', '宿主拒绝了这次插入（草稿已变化或正在发送）。')
+      return false
+    }
+    var next = captureInsertionSpan(actions)
+    if (next === null) return false
+    var openAt = next.start - plan.closing.length
+    if (!(openAt >= 0)) return false
+    var done = false
+    try {
+      done = actions.insertText(plan.opening, { start: openAt, end: openAt, draftRev: next.draftRev })
+    } catch (error) {
+      done = false
+    }
+    if (done !== true && typeof warn === 'function') warn('format-insert', '宿主拒绝了这次插入（草稿已变化或正在发送）。')
+    return done === true
   }
 
   var DICTIONARIES = {
@@ -3535,17 +4069,26 @@ module.exports = purify_default;
     var UserTextComponent = createUserTextComponent()
 
     /* ------------------------------------------------------------------ */
-    /* 输入框 Write / Preview 组件                                          */
+    /* 输入框 Markdown 格式工具栏 + Write / Preview 组件                     */
     /* ------------------------------------------------------------------ */
 
     /** 会话语言 → 可见文案。 */
     function resolvePreviewCopy() {
+      return PREVIEW_COPY[resolveDocumentLang()]
+    }
+
+    /** 会话语言 → 格式工具栏文案（含链接 URL 占位）。 */
+    function resolveFormatCopy() {
+      return FORMAT_COPY[resolveDocumentLang()]
+    }
+
+    function resolveDocumentLang() {
       var lang = 'en'
       try {
         var documentLang = doc !== null && doc !== undefined && doc.documentElement ? String(doc.documentElement.lang || '') : ''
         if (documentLang.toLowerCase().indexOf('zh') === 0) lang = 'zh'
       } catch (error) { /* 默认英文 */ }
-      return PREVIEW_COPY[lang]
+      return lang
     }
 
     /** uSES 快照选择器（只在会话槽上使用；缺失时整个入口降级为不渲染）。 */
@@ -3561,17 +4104,138 @@ module.exports = purify_default;
       return session !== null && session !== undefined && session.removed === true
     }
 
+    /** 引用卡片列表（坐标换算与保护区用；无卡片时恒为空数组语义）。 */
+    function selectOccurrences(state) {
+      return state !== null && state !== undefined && Array.isArray(state.occurrences) ? state.occurrences : EMPTY_LIST
+    }
+
     function useModeSnapshot(store) {
       return React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
     }
 
+    /** 内联 padding-top 快照（按元素记一次原始值，卸载/退出 Preview 时逐字节还原）。 */
+    var editorPaddingSnapshots = new WeakMap()
+    var EMPTY_LIST = []
+
+    function readEditorPadding(element) {
+      var existing = editorPaddingSnapshots.get(element)
+      if (existing !== undefined) return existing
+      var style = element !== null && element !== undefined ? element.style : null
+      if (style === null || style === undefined || typeof style.setProperty !== 'function') return null
+      var inlineValue = ''
+      var inlinePriority = ''
+      try {
+        inlineValue = typeof style.getPropertyValue === 'function' ? String(style.getPropertyValue('padding-top') || '') : ''
+        inlinePriority = typeof style.getPropertyPriority === 'function' ? String(style.getPropertyPriority('padding-top') || '') : ''
+      } catch (error) { /* 保守当作没有内联值 */ }
+      var usedTop = 0
+      try {
+        if (win !== null && win !== undefined && typeof win.getComputedStyle === 'function') {
+          var computed = win.getComputedStyle(element)
+          var parsed = computed === null || computed === undefined ? NaN : parseFloat(computed.paddingTop)
+          if (isFinite(parsed)) usedTop = parsed
+        }
+      } catch (error) { /* 取不到计算值就按 0 算 */ }
+      var snapshot = { inlineValue: inlineValue, inlinePriority: inlinePriority, baseTop: usedTop }
+      editorPaddingSnapshots.set(element, snapshot)
+      return snapshot
+    }
+
+    function applyEditorPadding(element, extraPx) {
+      var snapshot = readEditorPadding(element)
+      if (snapshot === null) return false
+      try {
+        element.style.setProperty('padding-top', (snapshot.baseTop + extraPx) + 'px')
+        return true
+      } catch (error) {
+        return false
+      }
+    }
+
+    function restoreEditorPadding(element) {
+      if (element === null || element === undefined) return false
+      var snapshot = editorPaddingSnapshots.get(element)
+      if (snapshot === undefined) return false
+      var style = element.style
+      if (style === null || style === undefined) return false
+      try {
+        if (snapshot.inlineValue === '') style.removeProperty('padding-top')
+        else style.setProperty('padding-top', snapshot.inlineValue, snapshot.inlinePriority)
+        return true
+      } catch (error) {
+        return false
+      }
+    }
+
     /**
-     * 生成 Write/Preview 的两个槽组件。
+     * 读出「我们给编辑器让出的顶部 padding」实际值（px）。
+     * 用 current padding-top 减去快照里的原始值：上游自带的 padding 不算让位区。
+     * 只读；没有应用过让位（或量不到计算值）时返回 0。
+     */
+    function appliedEditorPadding(element) {
+      if (element === null || element === undefined) return 0
+      var computed = 0
+      try {
+        if (win !== null && win !== undefined && typeof win.getComputedStyle === 'function') {
+          var style = win.getComputedStyle(element)
+          var parsed = style === null || style === undefined ? NaN : parseFloat(style.paddingTop)
+          if (isFinite(parsed)) computed = parsed
+        }
+      } catch (error) {
+        return 0
+      }
+      var snapshot = editorPaddingSnapshots.get(element)
+      if (snapshot === undefined) return 0
+      var band = computed - snapshot.baseTop
+      return band > 0 ? band : 0
+    }
+
+    function measureElementHeight(node) {
+      try {
+        if (node === null || node === undefined || typeof node.getBoundingClientRect !== 'function') return TOOLBAR_FALLBACK_HEIGHT
+        var rect = node.getBoundingClientRect()
+        var height = rect === null || rect === undefined ? 0 : Number(rect.height)
+        if (!isFinite(height) || height <= 0) return TOOLBAR_FALLBACK_HEIGHT
+        return Math.round(height)
+      } catch (error) {
+        return TOOLBAR_FALLBACK_HEIGHT
+      }
+    }
+
+    /**
+     * 读卡片的上左/上右圆角（工具栏背景要跟卡片圆角贴合，露出直角会像一块深色方块）。
+     * 只读计算样式，不硬编码像素值；读不到时按 0px（直角）处理，退化表现与旧版一致。
+     * @returns {{ topLeft: string, topRight: string }}
+     */
+    function readCardCornerRadius(card) {
+      var none = { topLeft: '0px', topRight: '0px' }
+      try {
+        if (card === null || card === undefined) return none
+        if (win === null || win === undefined || typeof win.getComputedStyle !== 'function') return none
+        var style = win.getComputedStyle(card)
+        if (style === null || style === undefined) return none
+        function firstToken(value) {
+          var text = value === undefined || value === null ? '' : String(value).trim()
+          var token = text.split(/\s+/)[0]
+          return token === '' ? '0px' : token
+        }
+        return {
+          topLeft: firstToken(style.borderTopLeftRadius),
+          topRight: firstToken(style.borderTopRightRadius),
+        }
+      } catch (error) {
+        return none
+      }
+    }
+
+    /**
+     * 生成 composer 的两个槽组件：
+     *   ① 格式工具栏（含 Write/Preview 分段切换）—— 注册进 conversation.input.overlay
+     *   ② 预览面板（含同一套切换）—— 注册进 conversation.input.overlay
      *
-     * 组件只依赖 slot 标准 props（useInput/useAccess/useSession/sessionId），
-     * 因此不需要 inject 面，也不触碰上游编辑器的任何状态；
-     * 唯一的 DOM 副作用是两个动作：进入 Preview 时 blur 编辑器、
-     * 回到 Write 时走 `input.for(actx).focus()` 让 Lexical 恢复上次光标。
+     * 组件只依赖 slot 标准 props（useInput/useAccess/useSession/inputActions/sessionId）。
+     * 唯一的上游副作用是「为工具栏让位」的 padding 内联值：写前按快照记录原值，
+     * 退出 Write / 卸载时逐字节还原；绝不改 contenteditable 的 DOM 或属性。
      */
     function createComposerPreview(ctx) {
       if (React === null || React === undefined || typeof React.createElement !== 'function') return null
@@ -3585,6 +4249,12 @@ module.exports = purify_default;
         return typeof props.useInput === 'function'
           && typeof props.useAccess === 'function'
           && typeof props.useSession === 'function'
+      }
+
+      function inputChannelReady(actions) {
+        return actions !== null && actions !== undefined
+          && typeof actions.captureInsertion === 'function'
+          && typeof actions.insertText === 'function'
       }
 
       /** 走宿主正规通道把光标送回 composer（失败则保持现状，不自己 focus DOM）。 */
@@ -3628,43 +4298,65 @@ module.exports = purify_default;
         } catch (error) { /* 链接打不开时预览保持只读 */ }
       }
 
-      function WritePreviewToggle(props) {
-        var sessionId = props.sessionId
-        var store = modeRegistry.for(sessionId)
-        var mode = useModeSnapshot(store)
-        var canPrompt = props.useAccess('session/prompt') !== false
-        var removed = props.useSession(selectRemoved)
-        var phase = props.useInput(selectPhase)
-        var hostState = React.useState('pending')
-        var host = hostState[0]
-        var setHost = hostState[1]
-        var hostRef = React.useRef(null)
-
-        // 能力探测：找不到 composer 卡片就把整个入口隐掉（零 DOM 残留），只留一条 warn。
-        useLayoutEffect(function () {
-          var node = hostRef.current
-          var card = node !== null && node !== undefined && typeof node.closest === 'function'
-            ? node.closest(COMPOSER_CARD_SELECTOR)
-            : null
-          if (card === null || card === undefined) {
-            setHost('missing')
-            warnOnce('composer-card', '找不到 composer 卡片（[data-composer-card]），Write/Preview 已静默关闭。')
-            return function () { store.attachHost(null) }
+      /** 内联 SVG 图标（主题色由 currentColor 继承，深浅色自动适配）。 */
+      function renderToolIcon(action) {
+        var svgProps = {
+          className: 'dsh-md-tool-icon',
+          viewBox: '0 0 16 16',
+          width: 15,
+          height: 15,
+          'aria-hidden': 'true',
+          focusable: 'false',
+        }
+        if (action === 'heading' || action === 'bold' || action === 'italic') {
+          var glyph = action === 'heading' ? 'H' : action === 'bold' ? 'B' : 'I'
+          var textProps = {
+            x: 8,
+            y: 12.2,
+            'text-anchor': 'middle',
+            'font-size': 11.5,
+            'font-family': 'var(--dsw-font-family,system-ui,sans-serif)',
+            'font-weight': action === 'heading' ? 600 : 700,
+            fill: 'currentColor',
           }
-          store.attachHost(card)
-          setHost('ready')
-          return function () { store.attachHost(null) }
-        }, [store, setHost])
+          if (action === 'italic') textProps['font-style'] = 'italic'
+          return React.createElement('svg', svgProps, React.createElement('text', textProps, glyph))
+        }
+        var paths = []
+        if (action === 'code') {
+          paths.push('M6.2 3.4 2.4 8l3.8 4.6')
+          paths.push('M9.8 3.4 13.6 8l-3.8 4.6')
+        } else if (action === 'quote') {
+          paths.push('M3.2 5.1c-1 0-1.7.8-1.7 1.9v2.6h3.2V7c0-1.1-.6-1.9-1.5-1.9Z')
+          paths.push('M9.9 5.1c-1 0-1.7.8-1.7 1.9v2.6h3.2V7c0-1.1-.6-1.9-1.5-1.9Z')
+        } else if (action === 'link') {
+          paths.push('M6.4 9.6 9.6 6.4')
+          paths.push('M7.1 11.2a2.6 2.6 0 0 1-3.7-3.7l1.6-1.6')
+          paths.push('M8.9 4.8a2.6 2.6 0 0 1 3.7 3.7l-1.6 1.6')
+        } else if (action === 'unordered') {
+          paths.push('M3 4h.01M3 8h.01M3 12h.01')
+          paths.push('M6 4h7M6 8h7M6 12h7')
+        } else if (action === 'ordered') {
+          paths.push('M6 4h7M6 8h7M6 12h7')
+          paths.push('M2.2 3.2 3 2.8v3.1M2 12.2h2')
+        } else if (action === 'task') {
+          paths.push('M2.4 3.4h3v3h-3zM2.4 9.4h3v3h-3z')
+          paths.push('M6.8 4.9h6.8M6.8 10.9h6.8')
+          paths.push('M3 10.9l.9.9 1.3-1.6')
+        }
+        for (var index = 0; index < paths.length; index++) {
+          var pathProps = { key: 'p' + index, d: paths[index], fill: 'none', stroke: 'currentColor', 'stroke-width': 1.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
+          if (action === 'quote') pathProps.fill = 'currentColor'
+          if (action === 'quote') delete pathProps.stroke
+          if (action === 'unordered' || action === 'ordered') pathProps['stroke-width'] = 1.6
+          paths[index] = React.createElement('path', pathProps)
+        }
+        return React.createElement('svg', svgProps, paths)
+      }
 
-        // 'pending' 也要先渲染一次，否则 ref 永远拿不到节点、探测无法开始；
-        // 探测失败时在 layout effect 里置 'missing'，React 会在 paint 前把它撤掉。
-        if (host === 'missing') return null
-        if (!canPrompt || removed) return null
-
-        var copy = resolvePreviewCopy()
-        var locked = phase !== 'plain'
-
-        function selectMode(next) {
+      /** 模式切换动作（纯闭包，不调用 Hook，工具栏与预览面板头部共用同一套语义）。 */
+      function makeModeSelector(store, sessionId) {
+        return function selectMode(next) {
           var current = store.getSnapshot()
           if (next === current) {
             if (next === MODE_WRITE) focusComposer(sessionId)
@@ -3678,7 +4370,13 @@ module.exports = purify_default;
           store.setMode(next)
           focusComposer(sessionId)
         }
+      }
 
+      /**
+       * Write / Preview 分段切换的宿主元素（纯渲染函数，不挂 Hook）。
+       * Write 模式画在工具栏右侧；Preview 模式画在预览面板头部，保证始终能切回来。
+       */
+      function renderModeSwitch(mode, locked, copy, selectMode) {
         function renderTab(value, label, hint) {
           var active = mode === value
           return React.createElement('button', {
@@ -3696,7 +4394,6 @@ module.exports = purify_default;
         }
 
         return React.createElement('div', {
-          ref: hostRef,
           className: 'dsh-md-mode-switch',
           'data-dsh-md-mode-switch': '1',
           role: 'group',
@@ -3705,7 +4402,282 @@ module.exports = purify_default;
         renderTab(MODE_WRITE, copy.write, copy.hintWrite),
         renderTab(MODE_PREVIEW, copy.preview, copy.hintPreview))
       }
-      WritePreviewToggle.displayName = 'MarkdownSessionWritePreviewToggle'
+
+      /**
+       * GitHub 风格格式工具栏。
+       * - 左侧 9 个格式按钮（内联 SVG + aria-label + title tooltip）；
+       * - 右侧 Write/Preview 分段切换；
+       * - 定位在编辑器盒子上方，并给 [data-input-scroll] 加上「工具栏高度 + 间距」的
+       *   padding-top 让出空间（按快照还原）。
+       */
+      function FormatToolbar(props) {
+        var sessionId = props.sessionId
+        var store = modeRegistry.for(sessionId)
+        var mode = useModeSnapshot(store)
+        var canPrompt = props.useAccess('session/prompt') !== false
+        var removed = props.useSession(selectRemoved)
+        var phase = props.useInput(selectPhase)
+        var draft = props.useInput(selectDraft)
+        var occurrences = props.useInput(selectOccurrences)
+        var hostState = React.useState('pending')
+        var host = hostState[0]
+        var setHost = hostState[1]
+        var geometryState = React.useState(null)
+        var geometry = geometryState[0]
+        var setGeometry = geometryState[1]
+        var rootRef = React.useRef(null)
+        var paddedRef = React.useRef(null)
+        /** 最近一次量到的工具栏高度：Preview 模式下工具栏不渲染，用它维持让位区高度稳定。 */
+        var toolbarHeightRef = React.useRef(TOOLBAR_FALLBACK_HEIGHT)
+        var inputActions = props.inputActions
+        var channelReady = inputChannelReady(inputActions)
+
+        // ① 能力探测：找不到 composer 卡片就把整个入口隐掉（零 DOM 残留），只留一条 warn。
+        //    组件在 Preview 模式下仍然常驻挂载（只返回 null），因此卡片句柄始终在位，
+        //    预览面板随时都能测到编辑器盒子。
+        useLayoutEffect(function () {
+          var node = rootRef.current
+          var card = node !== null && node !== undefined && typeof node.closest === 'function'
+            ? node.closest(COMPOSER_CARD_SELECTOR)
+            : null
+          if (card === null || card === undefined) {
+            setHost('missing')
+            warnOnce('composer-card', '找不到 composer 卡片（[data-composer-card]），Markdown 格式工具栏已静默关闭。')
+            return function () { store.attachHost(null) }
+          }
+          store.attachHost(card)
+          setHost('ready')
+          return function () { store.attachHost(null) }
+        }, [store, setHost])
+
+        // ② 给「卡片流式内容起点」让位：工具栏固定在卡片内容顶部，让位 padding 加在
+        //    流式起点上（有附件时是附件条，没有时是编辑器滚动盒），于是顺序永远是
+        //    工具栏 → 附件 → 正文；工具栏 top 不随附件出现而下移。
+        //    Preview 模式**保留**让位 padding：预览面板的切换行落在让位区里，
+        //    正文才有高度（否则单行草稿时头部会吃掉全部面板高度）。
+        //    还原只发生在卸载 / 结构不可用 / 门禁关闭时（见 ③），不随 mode 变化。
+        useLayoutEffect(function () {
+          if (host !== 'ready' || !canPrompt || removed) {
+            if (paddedRef.current !== null) {
+              restoreEditorPadding(paddedRef.current)
+              paddedRef.current = null
+            }
+            setGeometry(null)
+            return undefined
+          }
+          if (!channelReady) {
+            warnOnce('format-channel', '宿主未提供 insertText 草稿通道，格式工具栏已降级为只读。')
+          }
+          function sync() {
+            var card = store.getHost()
+            var box = measureComposerBox(card)
+            if (box === null) {
+              if (paddedRef.current !== null) {
+                restoreEditorPadding(paddedRef.current)
+                paddedRef.current = null
+              }
+              setGeometry(null)
+              warnOnce('composer-geometry', '测不到 composer 编辑器盒子，Markdown 格式工具栏已静默关闭。')
+              return
+            }
+            var scroll = typeof card.querySelector === 'function' ? card.querySelector(COMPOSER_BOX_SELECTOR) : null
+            if (scroll === null || scroll === undefined) {
+              if (paddedRef.current !== null) {
+                restoreEditorPadding(paddedRef.current)
+                paddedRef.current = null
+              }
+              setGeometry(null)
+              warnOnce('composer-geometry', '找不到编辑器滚动盒（[data-input-scroll]），Markdown 格式工具栏已静默关闭。')
+              return
+            }
+            // 流式起点：overlay 锚点之后、滚动盒之前的第一个有盒子的元素（附件条/滚动盒）。
+            // 绝不往 contenteditable 本身写样式：起点只能是滚动盒或它之前的容器。
+            var flowStart = findComposerFlowStart(card, scroll)
+            if (flowStart === null || flowStart === undefined || flowStart === box.editor) {
+              flowStart = scroll
+            }
+            if (flowStart === card.querySelector(COMPOSER_INPUT_SELECTOR)) {
+              if (paddedRef.current !== null) {
+                restoreEditorPadding(paddedRef.current)
+                paddedRef.current = null
+              }
+              setGeometry(null)
+              warnOnce('composer-geometry', '找不到可让位的容器（[data-input-scroll]），Markdown 格式工具栏已静默关闭。')
+              return
+            }
+            var flowTop = measureFlowTop(card, flowStart)
+            if (flowTop === null) {
+              if (paddedRef.current !== null) {
+                restoreEditorPadding(paddedRef.current)
+                paddedRef.current = null
+              }
+              setGeometry(null)
+              warnOnce('composer-geometry', '测不到卡片流式起点，Markdown 格式工具栏已静默关闭。')
+              return
+            }
+            if (paddedRef.current !== null && paddedRef.current !== flowStart) {
+              restoreEditorPadding(paddedRef.current)
+              paddedRef.current = null
+            }
+            var node = rootRef.current
+            var toolbarHeight = node === null ? toolbarHeightRef.current : measureElementHeight(node)
+            if (node !== null) toolbarHeightRef.current = toolbarHeight
+            applyEditorPadding(flowStart, toolbarHeight + TOOLBAR_GAP_PX)
+            paddedRef.current = flowStart
+            // 圆角贴合：让工具栏顶部两角与卡片圆角一致，避免卡片圆角外露出直角背景块。
+            var radius = readCardCornerRadius(card)
+            var top = flowTop
+            setGeometry(function (previous) {
+              if (previous !== null && previous !== undefined && previous.top === top
+                && previous.radius !== undefined
+                && previous.radius.topLeft === radius.topLeft
+                && previous.radius.topRight === radius.topRight) return previous
+              return { top: top, radius: radius }
+            })
+          }
+          sync()
+          var scheduled = null
+          function schedule() {
+            if (scheduled !== null) return
+            if (win !== null && win !== undefined && typeof win.requestAnimationFrame === 'function') {
+              scheduled = win.requestAnimationFrame(function () {
+                scheduled = null
+                try { sync() } catch (error) { /* 测量失败保持上一次几何 */ }
+              })
+              return
+            }
+            if (setTimer === null) return
+            scheduled = setTimer(function () {
+              scheduled = null
+              try { sync() } catch (error) { /* 测量失败保持上一次几何 */ }
+            }, 0)
+          }
+          var disposeObservation = observeComposerResize(store.getHost(), schedule, ResizeObserverCtor, win)
+          return function () {
+            try { disposeObservation() } catch (error) { /* 已释放 */ }
+            if (scheduled !== null && win !== null && win !== undefined && typeof win.cancelAnimationFrame === 'function') {
+              try { win.cancelAnimationFrame(scheduled) } catch (error) { /* 已取消 */ }
+            }
+            scheduled = null
+            // 不在这里还原 padding：Preview 模式依赖让位区承载切换行。
+          }
+        }, [host, mode, store, channelReady, canPrompt, removed, setGeometry])
+
+        // ③ 卸载时还原让位 padding（退出 Write / Preview、禁用插件都回到上游原样）。
+        useLayoutEffect(function () {
+          return function () {
+            if (paddedRef.current !== null) {
+              restoreEditorPadding(paddedRef.current)
+              paddedRef.current = null
+            }
+          }
+        }, [])
+
+        if (host === 'missing') return null
+        if (!canPrompt || removed) return null
+        if (mode !== MODE_WRITE) return null
+
+        var copy = resolveFormatCopy()
+        var previewCopy = resolvePreviewCopy()
+        var locked = phase !== 'plain'
+        var selectMode = makeModeSelector(store, sessionId)
+
+        function readSelection() {
+          var captured = captureInsertionSpan(inputActions)
+          if (captured === null) return null
+          var list = occurrences === null || occurrences === undefined ? EMPTY_LIST : occurrences
+          return {
+            captured: captured,
+            start: detectOffsetToClipboard(captured.start, list),
+            end: detectOffsetToClipboard(captured.end, list),
+            occurrences: list,
+          }
+        }
+
+        function runAction(action) {
+          if (locked) return false
+          if (!channelReady) {
+            warnOnce('format-channel', '宿主未提供 insertText 草稿通道，格式动作已跳过。')
+            return false
+          }
+          var selection = readSelection()
+          if (selection === null) {
+            warnOnce('format-channel', '读不到草稿选区，格式动作已跳过。')
+            return false
+          }
+          var plan = planFormat(action, {
+            draft: draft,
+            start: selection.start,
+            end: selection.end,
+            occurrences: selection.occurrences,
+            copy: copy,
+          })
+          var applied = runFormatPlan(plan, inputActions, selection.occurrences, warnOnce, selection.captured)
+          if (applied) focusComposer(sessionId)
+          return applied
+        }
+
+        function renderTool(action) {
+          var meta = copy.tools[action]
+          return React.createElement('button', {
+            key: action,
+            type: 'button',
+            className: 'dsh-md-tool',
+            'data-dsh-md-tool': action,
+            'aria-label': meta.label,
+            title: meta.hint,
+            disabled: locked || !channelReady,
+            onMouseDown: keepComposerFocus,
+            onClick: function () { runAction(action) },
+          }, renderToolIcon(action))
+        }
+
+        var toolNodes = []
+        for (var index = 0; index < TOOL_ACTIONS.length; index++) {
+          toolNodes.push(renderTool(TOOL_ACTIONS[index]))
+          if (TOOL_SEPARATOR_AFTER[TOOL_ACTIONS[index]] === true) {
+            toolNodes.push(React.createElement('span', {
+              key: 'sep-' + TOOL_ACTIONS[index],
+              className: 'dsh-md-tool-sep',
+              'data-dsh-md-tool-sep': '1',
+              'aria-hidden': 'true',
+            }))
+          }
+        }
+
+        var style = {}
+        if (geometry !== null && geometry !== undefined) {
+          style.top = geometry.top + 'px'
+          // 顶部两角与卡片圆角一致：卡片圆角之外不会露出工具栏的直角背景块。
+          if (geometry.radius !== undefined && geometry.radius !== null) {
+            style.borderTopLeftRadius = geometry.radius.topLeft
+            style.borderTopRightRadius = geometry.radius.topRight
+          }
+        } else {
+          style.visibility = 'hidden'
+        }
+
+        return React.createElement('div', {
+          ref: rootRef,
+          className: 'dsh-md-toolbar',
+          'data-dsh-md': 'toolbar',
+          'data-dsh-md-toolbar': '1',
+          role: 'toolbar',
+          'aria-label': copy.group,
+          style: style,
+        },
+        React.createElement('div', {
+          key: 'tools',
+          className: 'dsh-md-tools',
+          'data-dsh-md-tools': '1',
+        }, toolNodes),
+        React.createElement('div', {
+          key: 'modes',
+          className: 'dsh-md-toolbar-modes',
+          'data-dsh-md-toolbar-modes': '1',
+        }, renderModeSwitch(mode, locked, previewCopy, selectMode)))
+      }
+      FormatToolbar.displayName = 'MarkdownSessionFormatToolbar'
 
       function PreviewPanel(props) {
         var sessionId = props.sessionId
@@ -3718,11 +4690,56 @@ module.exports = purify_default;
         var geometry = sizeState[0]
         var setGeometry = sizeState[1]
         var bodyRef = React.useRef(null)
+        var phase = props.useInput(selectPhase)
 
         // 只有 Preview 模式才真的跑渲染管线（Write 模式下 html 恒为空，不做无谓解析）。
         var html = React.useMemo(function () {
           return mode === MODE_PREVIEW ? renderUserMarkdown(draft) : ''
         }, [mode, draft])
+
+        /**
+         * 预览面板几何：只盖「正文区」（附件保持可见），切换行画在面板上方的让位区里。
+         *
+         *   top    = 正文盒（[data-composer-input]）的 top（没有附件时 = 滚动盒 top + 让位 padding）
+         *   bottom = 编辑器滚动盒的 bottom（底部恰好在编辑器盒子上，不压发送按钮）
+         *   band   = 让位区高度（我们写在流式起点上的 padding-top），交给浮动头部使用
+         *   stripTop = 让位区顶端相对面板的偏移（负数 → 面板上方）
+         *
+         * 正文盒可能比可视区高（长草稿可滚动），所以绝不拿正文底去撑面板底。
+         * 降级（只有正文盒、没有滚动盒）时 band=0，头部退回面板内的行内布局。
+         */
+        function measurePreviewGeometry() {
+          var host = store.getHost()
+          var box = measureComposerBox(host)
+          if (box === null) return null
+          var scroll = host !== null && host !== undefined && typeof host.querySelector === 'function'
+            ? host.querySelector(COMPOSER_BOX_SELECTOR)
+            : null
+          var content = measureComposerContentBox(host)
+          // 让位区在「流式起点」上（有附件时是附件条，没有时是滚动盒）；预览面板只盖正文区，
+          // 附件仍然可见；切换行画在让位区里（面板上方的浮动头）。
+          var flow = findComposerFlowStart(host, scroll === null || scroll === undefined ? box.editor : scroll)
+          var band = flow === null || flow === undefined ? 0 : appliedEditorPadding(flow)
+          var flowTop = flow === null || flow === undefined ? null : measureFlowTop(host, flow)
+          var top = content === null ? box.top : content.top
+          var bottom = box.top + box.height
+          if (!(bottom > top)) {
+            top = box.top
+            bottom = box.top + box.height
+          }
+          if (top < 0) top = 0
+          if (bottom < top) bottom = top
+          var height = Math.round(bottom - top)
+          if (!(height > 0)) return null
+          return {
+            top: Math.round(top),
+            height: height,
+            band: band > 0 ? Math.round(band) : 0,
+            stripTop: flowTop === null ? 0 : Math.round(flowTop - top),
+            radius: readCardCornerRadius(host),
+            editor: box.editor,
+          }
+        }
 
         useLayoutEffect(function () {
           if (mode !== MODE_PREVIEW) {
@@ -3730,13 +4747,14 @@ module.exports = purify_default;
             return undefined
           }
           var box = measureComposerBox(store.getHost())
-          setGeometry(box)
           if (box === null) {
+            setGeometry(null)
             warnOnce('composer-geometry', '测不到 composer 编辑器盒子，预览面板已静默关闭。')
             return undefined
           }
+          setGeometry(measurePreviewGeometry())
           return observeComposerResize(box.editor, function () {
-            setGeometry(measureComposerBox(store.getHost()))
+            setGeometry(measurePreviewGeometry())
           }, ResizeObserverCtor, win)
         }, [mode, html, store])
 
@@ -3751,7 +4769,20 @@ module.exports = purify_default;
         if (geometry === null || geometry === undefined) return null
 
         var copy = resolvePreviewCopy()
+        var locked = phase !== 'plain'
+        var selectMode = makeModeSelector(store, sessionId)
         var empty = draft.trim() === ''
+        // 让位区（band > 0）里画浮动头部：切换行落在面板上方的让位区，不占正文高度；
+        // 降级（band = 0）时退回面板内的行内头部。
+        var floating = geometry.band > 0
+        var headStyle = floating
+          ? {
+            top: geometry.stripTop + 'px',
+            height: geometry.band + 'px',
+            borderTopLeftRadius: geometry.radius === undefined ? '0px' : geometry.radius.topLeft,
+            borderTopRightRadius: geometry.radius === undefined ? '0px' : geometry.radius.topRight,
+          }
+          : undefined
         return React.createElement('div', {
           className: 'dsh-md-preview',
           'data-dsh-md': 'preview',
@@ -3760,12 +4791,24 @@ module.exports = purify_default;
           'aria-label': copy.region,
           style: { top: geometry.top + 'px', height: geometry.height + 'px' },
           onClick: handlePreviewClick,
-        }, empty
+        },
+        // 工具栏在 Preview 里隐藏，但 Write/Preview 切换必须还在（否则回不到 Write）：
+        // 切回入口跟随预览面板头部。
+        React.createElement('div', {
+          key: 'head',
+          className: 'dsh-md-preview-head',
+          'data-dsh-md-preview-head': '1',
+          'data-dsh-md-preview-head-floating': floating ? '1' : undefined,
+          style: headStyle,
+        }, renderModeSwitch(mode, locked, copy, selectMode)),
+        empty
           ? React.createElement('div', {
+            key: 'empty',
             className: 'dsh-md-preview-empty',
             'data-dsh-md-preview-empty': '1',
           }, copy.empty)
           : React.createElement('div', {
+            key: 'body',
             ref: bodyRef,
             className: 'dsh-md-preview-body',
             'data-dsh-md-preview-body': '1',
@@ -3775,11 +4818,11 @@ module.exports = purify_default;
       PreviewPanel.displayName = 'MarkdownSessionPreviewPanel'
 
       /** 外层只管「标准 props 是否齐备」——不调用任何 Hook，因此可以提前返回。 */
-      function ToggleSeat(props) {
+      function ToolbarSeat(props) {
         if (!standardPropsReady(props)) return null
-        return React.createElement(WritePreviewToggle, props)
+        return React.createElement(FormatToolbar, props)
       }
-      ToggleSeat.displayName = 'MarkdownSessionWritePreviewToggleSeat'
+      ToolbarSeat.displayName = 'MarkdownSessionFormatToolbarSeat'
 
       function PanelSeat(props) {
         if (!standardPropsReady(props)) return null
@@ -3787,7 +4830,12 @@ module.exports = purify_default;
       }
       PanelSeat.displayName = 'MarkdownSessionPreviewPanelSeat'
 
-      return { toggle: ToggleSeat, panel: PanelSeat, focusComposer: focusComposer }
+      return {
+        toolbar: ToolbarSeat,
+        panel: PanelSeat,
+        focusComposer: focusComposer,
+        resolveFormatCopy: resolveFormatCopy,
+      }
     }
 
     /**
@@ -3805,7 +4853,7 @@ module.exports = purify_default;
         return typeof disposer === 'function' ? disposer : null
       } catch (error) {
         // 两个槽入口属于同一项能力：同一次失败只提示一条（去重键共用）。
-        warnOnce('composer-slot', '输入框扩展槽（' + name + '）注册失败，Write/Preview 已静默关闭。')
+        warnOnce('composer-slot', '输入框扩展槽（' + name + '）注册失败，格式工具栏 / Write·Preview 已静默关闭。')
         return null
       }
     }
@@ -3939,10 +4987,11 @@ module.exports = purify_default;
       var processor = installAssistantProcessor()
       if (processor !== null) addDisposer(processor.dispose)
 
-      // 输入框 Write/Preview：两个槽入口（控件 + 浮层），关闭时浮层返回 null。
+      // 输入框扩展：格式工具栏 + 预览面板都走 overlay 槽（切换入口在工具栏右侧，
+      // 底部工具行不再有独立控件）；关闭时两个组件都返回 null。
       var composerPreview = createComposerPreview(ctx)
       if (composerPreview !== null) {
-        addDisposer(installComposerSlot(ctx, TOGGLE_SLOT, TOGGLE_ID, TOGGLE_ORDER, composerPreview.toggle))
+        addDisposer(installComposerSlot(ctx, PREVIEW_SLOT, TOOLBAR_ID, TOOLBAR_ORDER, composerPreview.toolbar))
         addDisposer(installComposerSlot(ctx, PREVIEW_SLOT, PREVIEW_ID, PREVIEW_ORDER, composerPreview.panel))
       }
 
@@ -3971,18 +5020,22 @@ module.exports = purify_default;
       TEXT_NODE_SLOT: TEXT_NODE_SLOT,
       ASSISTANT_ROOT_SELECTOR: ASSISTANT_ROOT_SELECTOR,
       SKIP_SELECTOR: SKIP_SELECTOR,
-      TOGGLE_SLOT: TOGGLE_SLOT,
       PREVIEW_SLOT: PREVIEW_SLOT,
-      TOGGLE_ID: TOGGLE_ID,
       PREVIEW_ID: PREVIEW_ID,
-      TOGGLE_ORDER: TOGGLE_ORDER,
+      TOOLBAR_ID: TOOLBAR_ID,
       PREVIEW_ORDER: PREVIEW_ORDER,
+      TOOLBAR_ORDER: TOOLBAR_ORDER,
+      TOOLBAR_GAP_PX: TOOLBAR_GAP_PX,
+      TOOLBAR_FALLBACK_HEIGHT: TOOLBAR_FALLBACK_HEIGHT,
+      TOOL_ACTIONS: TOOL_ACTIONS,
+      TOOL_SEPARATOR_AFTER: TOOL_SEPARATOR_AFTER,
       MODE_WRITE: MODE_WRITE,
       MODE_PREVIEW: MODE_PREVIEW,
       COMPOSER_CARD_SELECTOR: COMPOSER_CARD_SELECTOR,
       COMPOSER_BOX_SELECTOR: COMPOSER_BOX_SELECTOR,
       COMPOSER_INPUT_SELECTOR: COMPOSER_INPUT_SELECTOR,
       PREVIEW_COPY: PREVIEW_COPY,
+      FORMAT_COPY: FORMAT_COPY,
       MODE_STORE_LIMIT: MODE_STORE_LIMIT,
       CSS: CSS,
       DICTIONARIES: DICTIONARIES,
@@ -3991,9 +5044,24 @@ module.exports = purify_default;
       createModeStore: createModeStore,
       createModeRegistry: createModeRegistry,
       measureComposerBox: measureComposerBox,
+      measureComposerContentBox: measureComposerContentBox,
       blurActiveComposerInput: blurActiveComposerInput,
       observeComposerResize: observeComposerResize,
       resolvePreviewCopy: resolvePreviewCopy,
+      resolveFormatCopy: resolveFormatCopy,
+      planFormat: planFormat,
+      planHeading: planHeading,
+      planLinePrefix: planLinePrefix,
+      planWrap: planWrap,
+      planLink: planLink,
+      runFormatPlan: runFormatPlan,
+      captureInsertionSpan: captureInsertionSpan,
+      rangeIntersectsChip: rangeIntersectsChip,
+      clipboardOffsetToDetect: clipboardOffsetToDetect,
+      detectOffsetToClipboard: detectOffsetToClipboard,
+      lineStartOf: lineStartOf,
+      lineEndOf: lineEndOf,
+      selectedLineRange: selectedLineRange,
       modeRegistry: modeRegistry,
       createPatcher: createPatcher,
       collectTextSegments: collectTextSegments,
@@ -4074,20 +5142,40 @@ module.exports = purify_default;
     'html[' + ROOT_ATTR + '="on"] mark[' + MARK_ATTR + ']{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 28%,transparent);color:inherit;border-radius:2px;padding:0 2px}',
     'html[' + ROOT_ATTR + '="on"] [' + MARK_ATTR + '] a{color:var(--dsw-alias-link)}',
     'html[' + ROOT_ATTR + '="on"] [' + MARK_ATTR + '] img{max-width:100%;height:auto}',
-    /* ---- 输入框 Write / Preview（增强型：只加控件与浮层，不接管编辑器） ----
-       两个槽入口：
-         ① conversation.input.right  → 分段控件（可见、默认 Write、当前模式高亮）
-         ② conversation.input.overlay → 预览浮层（关闭时组件返回 null，零 DOM）
-       浮层的几何（top/height）由测量本卡片的编辑器盒子后写成内联 style，
+    /* ---- 输入框 Markdown 格式工具栏 + Write / Preview（增强型：只加控件与浮层） ----
+       两个 overlay 槽入口：
+         ① markdown-format-toolbar → 工具栏（9 个格式按钮 + 右侧 Write/Preview 分段切换）
+         ② markdown-preview        → 预览浮层（关闭时组件返回 null，零 DOM）
+       工具栏绝对定位在编辑器盒子上方；编辑器为它让出的空间由 JS 按测量结果写
+       [data-input-scroll] 的 padding-top（并保存/还原原始内联值），不碰
+       contenteditable 的 DOM 与属性。浮层几何（top/height）同样由测量得出，
        因此它只盖住编辑器、绝不盖住底部工具行（发送按钮始终可点）。
        这里只给外观与兜底；--dsw-* 变量与消息侧共用，浅/深色自动适配。 ---- */
+    /* 背景与卡片同色 + 顶部两角由 JS 按卡片计算圆角动态写入（见 FormatToolbar），
+       这样卡片圆角之外不会露出直角背景块；底部一条细分隔线把工具栏和正文分开。 */
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-toolbar]{position:absolute;left:0;right:0;z-index:1;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px;padding:3px 12px;overflow:hidden;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-secondary);white-space:nowrap}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tools]{display:flex;align-items:center;gap:1px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tools]::-webkit-scrollbar{display:none}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tool]{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:26px;height:24px;min-width:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;line-height:1;cursor:pointer;appearance:none}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tool]:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tool]:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tool]:disabled{opacity:.45;cursor:default}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tool]:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-1px}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tool-icon]{display:block;pointer-events:none}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tool-sep]{flex:0 0 auto;width:1px;height:16px;margin:0 5px;background:var(--dsw-alias-border-l2)}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-toolbar-modes]{display:flex;align-items:center;flex:0 0 auto}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch]{display:inline-flex;align-items:center;gap:2px;box-sizing:border-box;height:24px;padding:2px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);flex:0 0 auto}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]{box-sizing:border-box;height:20px;min-width:0;padding:0 8px;border:0;border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:20px;white-space:nowrap;cursor:pointer;appearance:none}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]:hover:not([aria-pressed="true"]):not(:disabled){color:var(--dsw-alias-label-primary)}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode][aria-pressed="true"]{background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-primary);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]:disabled{opacity:.5;cursor:default}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview]{position:absolute;left:0;right:0;z-index:2;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;padding:2px 14px 6px;white-space:normal;overflow-wrap:anywhere;background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px))}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview]{position:absolute;left:0;right:0;z-index:2;box-sizing:border-box;display:flex;flex-direction:column;overflow:visible;padding:0 14px 6px;white-space:normal;overflow-wrap:anywhere;background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px))}',
+    /* 行内头部（降级路径：没有让位区时） */
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-head]{display:flex;align-items:center;justify-content:flex-end;flex:0 0 auto;padding:2px 0 4px}',
+    /* 浮动头部（正常路径）：落在面板上方的让位区里，不占正文高度；附件在它下方、面板之外。 */
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-head][data-dsh-md-preview-head-floating]{position:absolute;left:0;right:0;z-index:3;box-sizing:border-box;padding:0 12px;overflow:visible;background:var(--dsw-specific-input-major);border-bottom:1px solid var(--dsw-alias-border-l1)}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-body]{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] > :first-child{margin-top:0}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] > :last-child{margin-bottom:0}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] p{margin:6px 0}',

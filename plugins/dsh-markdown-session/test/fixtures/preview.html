@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>dsh-markdown-session — composer Write / Preview 夹具</title>
+<title>dsh-markdown-session — composer 格式工具栏 / Write / Preview 夹具</title>
 <style>
   /* 只复刻被断言的主题变量（值取自 DSH ui-theme design-platform.css）与 composer 的
      关键几何（card / overlay 锚点 / 编辑器滚动盒 / 工具行），语义锚点与上游一致。
@@ -77,6 +77,21 @@
   .overlay-anchor { height: 0; position: absolute; inset: 0 0 auto; }
   /* 上游编辑器滚动盒：max-height + overflow-y:auto + margin-right:4px */
   .scroll { max-height: var(--dsh-composer-text-max-height); margin-right: 4px; overflow-y: auto; }
+  /* 附件条（上游 data-slot 锚点 display:contents + 内部 rail）：padding 2px 10px 0; margin-bottom:-6px */
+  .rail { min-width: 0; padding: 2px 10px 0; margin-bottom: -6px; }
+  .attachment-item {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    width: 132px;
+    height: 64px;
+    padding: 0 10px;
+    border: 1px solid var(--dsw-alias-border-l2);
+    border-radius: var(--dsw-radius-xl);
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-secondary);
+    font-size: 12px;
+  }
   .grow { position: relative; }
   /* 上游 contenteditable：min-height 52px + padding 4px 8px 0 14px */
   .input {
@@ -109,11 +124,18 @@
 </head>
 <body>
 <div class="stage">
-  <div class="stage-hint">夹具：复刻 composer 结构（data-composer-card / data-composer-overlay / data-input-scroll / data-composer-input），跑真实 client.js。</div>
+  <div class="stage-hint">夹具：复刻 composer 结构（data-composer-card / data-composer-overlay / data-input-scroll / data-composer-input），跑真实 client.js；工具栏与预览面板都挂在 overlay 槽。</div>
   <div class="seat" data-composer-seat>
     <div class="card" id="composer-card" data-composer-card>
       <div class="overlay-anchor" data-composer-overlay>
         <div id="overlay-mount"></div>
+      </div>
+      <!-- 附件槽：真实结构是 display:contents 的 [data-slot] 锚点 + 内部 rail；夹具同形复刻。
+           初始没有附件（rail 隐藏），用例里可以显示它模拟「有附件」状态。 -->
+      <div data-slot="conversation.input.attachments" style="display:contents">
+        <div class="rail" id="attachments-rail" hidden>
+          <div class="attachment-item" id="attachment-item">附件预览</div>
+        </div>
       </div>
       <div class="scroll" data-input-scroll>
         <div class="grow">
