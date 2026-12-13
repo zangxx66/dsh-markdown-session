@@ -87,7 +87,7 @@ GitHub 评论框同款的编辑体验，落在 composer 上：
 
 - **两个 overlay 槽入口，完全不接管编辑器**：格式工具栏注册进 `conversation.input.overlay`（`id=markdown-format-toolbar`，`order=996`），预览面板同槽（`id=markdown-preview`，`order=997`）；底部 `conversation.input.right` **不再注册**独立切换控件——Write/Preview 分段切换移进工具栏右侧。编辑器是 Lexical 0.49 的 `contenteditable`，本插件**不碰它的 DOM / 属性**，不 `display:none`，不用 `setDraft('')` 回填，也不拦 Enter——键盘/发送逻辑仍归上游。
 - **插入只走宿主正规草稿通道**：每个按钮先用 `inputActions.captureInsertion()` 拿 revision 守卫过的选区（detect 坐标），用 `useInput(s => s.draft)` 的草稿文本算出替换计划，再调 `inputActions.insertText(text, span)`（宿主内部是 `$replaceDetectSpanWithText`，一次可撤销的纯文本编辑）。选区包含 `@` 引用卡片时**拒绝格式化**（避免替换掉卡片），只 warn 一次。宿主没有这两个 API（旧版本）时工具栏按钮禁用并 warn 一次。
-- **行为**：粗体/斜体/行内代码有选区包裹 `**x**`/`*x*`/`` `x` ``，再次点击取消；无选区插入占位并在插入后把光标停在占位与闭合标记之间，可直接继续输入；链接有选区生成 `[选区](url)`、无选区生成 `[文本](url)`，光标停在「文本」后；引用/无序/有序/任务列表对选区各行加/去前缀（`> `、`- `、`1. `、`- [ ] `，跳过空行，toggle）；标题在当前行 H1 → H2 → H3 → 无 循环。所有操作只在宿主草稿里发生，**不触发发送**。
+- **行为**：粗体/斜体/行内代码有选区包裹 `**x**`/`*x*`/`` `x` ``，再次点击取消；无选区插入一对**空标记**（`**|**`、`*|*`、`` `|` ``、`[|](url)`，光标停在标记中间，直接打字即写进标记里），在标记中间再次点击同一按钮删除整对（斜体不会误删粗体的 `**`）；链接有选区生成 `[选区](url)`；引用/无序/有序/任务列表对选区各行加/去前缀（`> `、`- `、`1. `、`- [ ] `，跳过空行，toggle）；标题在当前行 H1 → H2 → H3 → 无 循环。所有操作只在宿主草稿里发生，**不触发发送**。
 - **让位不遮挡正文**：工具栏绝对定位在编辑器盒子上方，按自身实测高度给 `[data-input-scroll]` 写内联 `padding-top`（先快照原始内联值，退出 Write / 卸载时逐字节还原）；`ResizeObserver` + `window.resize` 跟随卡片尺寸变化。
 - **草稿一份，渲染一致**：Preview 只是把同一份 Markdown 过一遍 `renderUserMarkdown`（marked GFM → DOMPurify 强白名单），所以标题/列表/表格/代码块/链接与 `<details>`、`<kbd>` 等白名单 HTML 的表现与消息侧逐条一致。切换往返**逐字符不丢**，也不触发发送。Preview 模式下工具栏隐藏（编辑器 padding 还原），Write/Preview 切换随预览面板头部保留——否则回不到 Write。
 - **几何靠测量，不压发送按钮**：面板的 `top/height` 由「composer 卡片 → `[data-input-scroll]` 编辑器盒子」的 `getBoundingClientRect` 算出来写成内联样式，因此它只盖住编辑器区域，底部工具行（含发送按钮）始终可点。
@@ -113,7 +113,7 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 ### 需人工手测的步骤（真机）
 
 1. Write 模式下输入框上方出现格式工具栏（9 个按钮 + 右侧 Write/Preview），正文不被遮挡，发送按钮仍可点。
-2. 选中一段文字点 **B**：草稿变成 `**选中**`，工具栏下方正文立即同步；再点一次取消。无选区点 **B**：插入 `**粗体**` 且光标停在占位与 `**` 之间。
+2. 选中一段文字点 **B**：草稿变成 `**选中**`，工具栏下方正文立即同步；再点一次取消。无选区点 **B**：草稿变成 `****` 且光标停在两对 `**` 中间（直接打字即写进粗体），再点一次 **B** 删除整对标记。
 3. 多行选区点列表按钮：每行加前缀；再点一次全部去掉；标题按钮在 H1→H2→H3→无 循环。
 4. 切到 **Preview**：工具栏隐藏、面板按消息渲染规则展示（GFM + `<details>`/`<kbd>`），预览面板右上仍有 Write/Preview 可切回；发送按钮仍可点。
 5. Preview 状态下点发送：提交的仍是原始 Markdown（消息气泡里按 Markdown 渲染）。
@@ -126,7 +126,7 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 - 空内容 / 折叠思考 / 仅 tool-call 的 step 保留 26px 透明恒定几何（无可见气泡，但占位）；这是「布局不突变」的代价，用来换掉流式跟随失效。
 - 真机验收已完成（0.1.0）：用户侧 Markdown/HTML、助手侧跨节点 HTML、XSS 不弹窗、禁用可逆，以及「后台任务 + 多轮交错 + 长回复」下的流式跟随，均在真实 DSH Web GUI 上目视确认。
 - 输入框格式工具栏 / Write / Preview 的真机目视验收**尚未完成**（当前 profile 的 `dsh-markdown-session` 仍软链到主工作区，工单分支代码未装进运行中的 GUI）。现有证据是 `test/fixtures/preview.html` 的无头 Chrome 全量用例 + 七张截图；请按「需人工手测的步骤」在真机过一遍。工具栏与预览面板的 `position:absolute` 依赖上游 composer 卡片不裁剪浮层（该锚点本就是上游 popover 的宿主），若真机出现裁剪需改为 portal；`[data-input-scroll]` 的 `padding-top` 让位依赖该节点仍是编辑器滚动盒（上游改名会触发「测不到盒子 → 静默关闭」）。
-- **占位文本无法被「选中」**：上游 `InputActions` 只提供 `captureInsertion`（读选区）与 `insertText`（替换 revision 守卫过的区间），没有设置选区的 API（`SessionInput.focus()` 只恢复编辑器自己记住的 selection）。因此无选区插入后采用**两次 insertText** 把光标停在占位与闭合标记之间（`**粗体|**`），可直接继续输入；「选中占位文本」这一步以「光标就位」替代，且发生在两个撤销步骤里（撤销需按两次）。
+- **无选区插入的是「空标记对」，不是占位文本**：上游 `InputActions` 只提供 `captureInsertion`（读选区）与 `insertText`（替换 revision 守卫过的区间），没有设置选区的 API（`SessionInput.focus()` 只恢复编辑器自己记住的 selection），所以「插入占位并选中占位」这条路走不通；改为插入 `**|**` / `*|*` / `` `|` `` / `[|](url)` 这类空标记对（GitHub 粗体按钮同款体验），光标就位、直接打字即可。代价：无选区插入是**两个撤销步骤**（撤销需按两次），且链接的 `(url)` 需要用户手动替换成真实地址。
 - `@` 引用卡片在草稿里占 1 个 detect 字符、在草稿文本里占整段 `clipboardText`；插件在两套坐标间换算，但**跨卡片选区**的行前缀/包裹会被拒绝（否则会替换掉卡片本体），只 warn 一次。
 
 ## 第三方

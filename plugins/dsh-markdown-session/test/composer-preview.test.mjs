@@ -938,14 +938,14 @@ test('格式工具栏：标准 props 缺失时直接不渲染（不调用 Hook�
 /* 插入行为（走宿主正规草稿通道）                                        */
 /* ------------------------------------------------------------------ */
 
-test('插入：无选区时每个按钮在光标处写入对应 Markdown 语法（占位可见、不触发发送）', () => {
+test('插入：无选区时每个按钮在光标处写入对应 Markdown 语法（空标记对、光标在中间、不触发发送）', () => {
   const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
   const harness = createHarness({ card })
   const cases = [
-    { action: 'bold', expected: '前缀**粗体**', calls: 2 },
-    { action: 'italic', expected: '前缀*斜体*', calls: 2 },
-    { action: 'code', expected: '前缀`代码`', calls: 2 },
-    { action: 'link', expected: '前缀[文本](url)', calls: 2 },
+    { action: 'bold', expected: '前缀****', calls: 2 },
+    { action: 'italic', expected: '前缀**', calls: 2 },
+    { action: 'code', expected: '前缀``', calls: 2 },
+    { action: 'link', expected: '前缀[](url)', calls: 2 },
     { action: 'heading', expected: '# 前缀', calls: 1 },
     { action: 'quote', expected: '> 前缀', calls: 1 },
     { action: 'unordered', expected: '- 前缀', calls: 1 },
@@ -960,6 +960,51 @@ test('插入：无选区时每个按钮在光标处写入对应 Markdown 语法�
     assert.equal(harness.focusCalls.filter((entry) => entry.indexOf('focus:') === 0).length >= 1, true, '插入成功后必须把键盘送回草稿')
     toolbar.view.unmount()
   }
+})
+
+test('插入：空标记对再次点击删除整对；斜体不得破坏粗体的 ** 标记', () => {
+  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+
+  const bold = mountToolbar(harness, { draft: '', start: 0, end: 0 })
+  bold.click('bold')
+  assert.equal(bold.draft, '****')
+  assert.equal(bold.channel.state.start, 2, '无选区插入后光标必须在标记中间')
+  bold.click('bold')
+  assert.equal(bold.draft, '', '光标在 **|** 中间再点粗体必须删除整对标记')
+  bold.view.unmount()
+
+  const italic = mountToolbar(harness, { draft: '', start: 0, end: 0 })
+  italic.click('italic')
+  assert.equal(italic.draft, '**')
+  assert.equal(italic.channel.state.start, 1)
+  italic.click('italic')
+  assert.equal(italic.draft, '', '光标在 *|* 中间再点斜体必须删除整对标记')
+  italic.view.unmount()
+
+  const code = mountToolbar(harness, { draft: '', start: 0, end: 0 })
+  code.click('code')
+  assert.equal(code.draft, '``')
+  code.click('code')
+  assert.equal(code.draft, '', '光标在 `|` 中间再点行内代码必须删除整对标记')
+  code.view.unmount()
+
+  const link = mountToolbar(harness, { draft: '', start: 0, end: 0 })
+  link.click('link')
+  assert.equal(link.draft, '[](url)')
+  assert.equal(link.channel.state.start, 1, '无选区插入链接后光标必须在 [ 之后')
+  link.click('link')
+  assert.equal(link.draft, '', '光标在 [|](url) 里再点链接必须删除整段链接')
+  link.view.unmount()
+
+  const mixed = mountToolbar(harness, { draft: '', start: 0, end: 0 })
+  mixed.click('bold')
+  assert.equal(mixed.draft, '****')
+  mixed.click('italic')
+  assert.equal(mixed.draft, '******', '斜体必须插入自己的一对 *，不得删除粗体标记')
+  assert.equal(mixed.draft.slice(0, 2), '**', '粗体开始标记必须保留')
+  assert.equal(mixed.draft.slice(-2), '**', '粗体结束标记必须保留')
+  mixed.view.unmount()
 })
 
 test('插入：包裹类动作（粗体/斜体/行内代码）在有选区时包裹、再次点击取消（toggle）', () => {
@@ -990,7 +1035,7 @@ test('插入：包裹类动作（粗体/斜体/行内代码）在有选区时包
   assert.equal(toolbar.draft, '`*abc*` def')
 })
 
-test('插入：链接有选区生成 [选区](url)，无选区生成 [文本](url) 并可再次点击取消', () => {
+test('插入：链接有选区生成 [选区](url)，无选区生成 [|](url) 并可再次点击取消整段链接', () => {
   const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
   const harness = createHarness({ card })
   const toolbar = mountToolbar(harness, { draft: '看这里', start: 0, end: 3 })
@@ -999,13 +1044,11 @@ test('插入：链接有选区生成 [选区](url)，无选区生成 [文本](ur
 
   const empty = mountToolbar(createHarness({ card: createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 }).card }), { draft: '', start: 0, end: 0 })
   empty.click('link')
-  assert.equal(empty.draft, '[文本](url)')
-  // 光标在「文本」之后：再点一次取消链接
-  empty.channel.state.start = 3
-  empty.channel.state.end = 3
-  empty.sync()
+  assert.equal(empty.draft, '[](url)')
+  // 光标在 [ 与 ] 之间：再点一次取消整段链接
+  assert.equal(empty.channel.state.start, 1)
   empty.click('link')
-  assert.equal(empty.draft, '文本')
+  assert.equal(empty.draft, '')
 })
 
 test('插入：引用/无序/有序/任务对选区各行加前缀，全带前缀时再次点击取消', () => {

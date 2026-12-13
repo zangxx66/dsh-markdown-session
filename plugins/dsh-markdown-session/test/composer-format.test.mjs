@@ -41,10 +41,10 @@ function replaceOf(result) {
 /* 规划：包裹类                                                         */
 /* ------------------------------------------------------------------ */
 
-test('规划·粗体/斜体/行内代码：无选区插入占位（affix 两段），有选区包裹', () => {
-  assert.deepEqual(plan('bold', 'ab', 2), { kind: 'affix', start: 2, closing: '**', opening: '**粗体' })
-  assert.deepEqual(plan('italic', 'ab', 1), { kind: 'affix', start: 1, closing: '*', opening: '*斜体' })
-  assert.deepEqual(plan('code', 'ab', 1), { kind: 'affix', start: 1, closing: '`', opening: '`代码' })
+test('规划·粗体/斜体/行内代码：无选区插入空标记对（affix 两段，光标在中间），有选区包裹', () => {
+  assert.deepEqual(plan('bold', 'ab', 2), { kind: 'affix', start: 2, closing: '**', opening: '**' })
+  assert.deepEqual(plan('italic', 'ab', 1), { kind: 'affix', start: 1, closing: '*', opening: '*' })
+  assert.deepEqual(plan('code', 'ab', 1), { kind: 'affix', start: 1, closing: '`', opening: '`' })
   assert.deepEqual(replaceOf(plan('bold', 'abc', 0, 3)), { start: 0, end: 3, text: '**abc**' })
   assert.deepEqual(replaceOf(plan('italic', 'abc', 0, 3)), { start: 0, end: 3, text: '*abc*' })
   assert.deepEqual(replaceOf(plan('code', 'abc', 0, 3)), { start: 0, end: 3, text: '`abc`' })
@@ -61,12 +61,26 @@ test('规划·斜体不误判粗体的双星号（**x** 选区点斜体应当加
   assert.deepEqual(replaceOf(plan('italic', '**abc**', 2, 5)), { start: 2, end: 5, text: '*abc*' })
 })
 
-test('规划·占位态再次点击取消（光标在占位之后 / 整段语法之后都识别）', () => {
-  // 插入完成时的光标位置：**粗体|**
-  assert.deepEqual(replaceOf(plan('bold', '**粗体**', 4)), { start: 0, end: 6, text: '粗体' })
-  // 光标在整段之后：**粗体**|
-  assert.deepEqual(replaceOf(plan('bold', '**粗体**', 6)), { start: 0, end: 6, text: '粗体' })
-  assert.deepEqual(replaceOf(plan('code', '`代码`', 3)), { start: 0, end: 4, text: '代码' })
+test('规划·空标记对再次点击：删除整对标记（光标在中间或整对之后都识别）', () => {
+  // 无选区插入后的位置：**|**
+  assert.deepEqual(replaceOf(plan('bold', '****', 2)), { start: 0, end: 4, text: '' })
+  assert.deepEqual(replaceOf(plan('italic', '**', 1)), { start: 0, end: 2, text: '' })
+  assert.deepEqual(replaceOf(plan('code', '``', 1)), { start: 0, end: 2, text: '' })
+  // 光标在整对之后：****|
+  assert.deepEqual(replaceOf(plan('bold', '****', 4)), { start: 0, end: 4, text: '' })
+  // 行内其它内容不受影响
+  assert.deepEqual(replaceOf(plan('bold', '甲 **** 乙', 4)), { start: 2, end: 6, text: '' })
+})
+
+test('规划·空标记对保护：斜体不得把粗体的 ** 误判成一对 * 删掉', () => {
+  // **|** 点斜体：必须走 affix（插入一对新的 *），而不是删除粗体标记
+  const italic = plan('italic', '****', 2)
+  assert.equal(italic.kind, 'affix')
+  assert.deepEqual(italic, { kind: 'affix', start: 2, closing: '*', opening: '*' })
+  // 光标在整对之后也不得把粗体误判成斜体空对
+  assert.equal(plan('italic', '****', 4).kind, 'affix')
+  // 真正的 *|* 仍然可以取消
+  assert.deepEqual(replaceOf(plan('italic', '**', 1)), { start: 0, end: 2, text: '' })
 })
 
 /* ------------------------------------------------------------------ */
@@ -76,7 +90,8 @@ test('规划·占位态再次点击取消（光标在占位之后 / 整段语法
 test('规划·链接：选区包裹 / 已是链接则取消 / 无选区占位并识别取消', () => {
   assert.deepEqual(replaceOf(plan('link', '看这里', 0, 3)), { start: 0, end: 3, text: '[看这里](url)' })
   assert.deepEqual(replaceOf(plan('link', '[看这里](https://x.y)', 0, 18)), { start: 0, end: 18, text: '看这里' })
-  assert.deepEqual(plan('link', '', 0), { kind: 'affix', start: 0, closing: '](url)', opening: '[文本' })
+  assert.deepEqual(plan('link', '', 0), { kind: 'affix', start: 0, closing: '](url)', opening: '[' })
+  assert.deepEqual(replaceOf(plan('link', '[](url)', 1)), { start: 0, end: 7, text: '' })
   assert.deepEqual(replaceOf(plan('link', '[文本](url)', 3)), { start: 0, end: 9, text: '文本' })
 })
 
@@ -224,17 +239,17 @@ test('执行·replace：按 detect 坐标替换，一次 insertText 完成，绝
   assert.equal(warnings.length, 0)
 })
 
-test('执行·affix：先插闭合标记再插「标记+占位」，两次 insertText 后光标夹在占位与闭合标记之间', () => {
+test('执行·affix：先插闭合标记再插开始标记，两次 insertText 后光标停在空标记中间', () => {
   const { state, actions } = createActions({ draft: 'ab', start: 2, end: 2 })
   const planned = plan('bold', state.draft, 2)
   const warnings = []
   assert.equal(session.runFormatPlan(planned, actions, [], (key, message) => warnings.push(key)), true)
-  assert.equal(state.draft, 'ab**粗体**')
+  assert.equal(state.draft, 'ab****')
   assert.deepEqual(state.calls.map((call) => call.span), [{ start: 2, end: 2 }, { start: 2, end: 2 }])
   assert.equal(state.calls[0].text, '**')
-  assert.equal(state.calls[1].text, '**粗体')
-  // 光标在占位与闭合标记之间（可直接继续输入）
-  assert.equal(state.start, 'ab**粗体'.length)
+  assert.equal(state.calls[1].text, '**')
+  // 光标在一对空标记中间（用户直接打字即可写进粗体）
+  assert.equal(state.start, 'ab**'.length)
   assert.equal(warnings.length, 0)
 })
 
@@ -296,7 +311,7 @@ test('执行：captureInsertion 不可用（旧宿主）时静默失败', () => 
 /* 文案                                                                 */
 /* ------------------------------------------------------------------ */
 
-test('文案：中英文案齐全（9 个按钮 + 占位文本），resolveFormatCopy 跟随 document.lang', () => {
+test('文案：中英文案齐全（9 个按钮），无选区不再有占位文案（链接只保留 url），resolveFormatCopy 跟随 document.lang', () => {
   for (const copy of [ZH, EN]) {
     assert.equal(typeof copy.group, 'string')
     for (const action of session.TOOL_ACTIONS) {
@@ -305,9 +320,11 @@ test('文案：中英文案齐全（9 个按钮 + 占位文本），resolveForma
       assert.ok(copy.tools[action].label.length > 0)
       assert.ok(copy.tools[action].hint.length > 0)
     }
-    for (const key of ['bold', 'italic', 'code', 'link', 'url']) {
-      assert.equal(typeof copy.placeholders[key], 'string', '缺少占位文本 ' + key)
-      assert.ok(copy.placeholders[key].length > 0)
+    // 无选区插入的是空标记对，没有可本地化的占位文案；链接只保留 URL 占位。
+    assert.equal(typeof copy.placeholders.url, 'string')
+    assert.ok(copy.placeholders.url.length > 0)
+    for (const key of ['bold', 'italic', 'code', 'link']) {
+      assert.equal(copy.placeholders[key], undefined, '无选区已改为空标记，不应再保留占位文案 ' + key)
     }
   }
   const zhSession = createMarkdownSession({ React: null, document: { documentElement: { lang: 'zh-CN' } } })
@@ -316,8 +333,10 @@ test('文案：中英文案齐全（9 个按钮 + 占位文本），resolveForma
   assert.equal(enSession.resolveFormatCopy().tools.bold.label, 'Bold')
 })
 
-test('文案：占位文本按语言写入草稿（英文环境插入 bold/italic/code）', () => {
+test('文案：空标记插入与语言无关（英文环境同样插入空标记对）', () => {
   const english = createMarkdownSession({ React: null, document: { documentElement: { lang: 'en' } } })
   const planned = english.planFormat('bold', { draft: '', start: 0, end: 0, copy: english.resolveFormatCopy() })
-  assert.deepEqual(planned, { kind: 'affix', start: 0, closing: '**', opening: '**bold' })
+  assert.deepEqual(planned, { kind: 'affix', start: 0, closing: '**', opening: '**' })
+  const link = english.planFormat('link', { draft: '', start: 0, end: 0, copy: english.resolveFormatCopy() })
+  assert.deepEqual(link, { kind: 'affix', start: 0, closing: '](url)', opening: '[' })
 })

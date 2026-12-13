@@ -1,7 +1,7 @@
 /**
  * dsh-markdown-session — 浏览器半边（GENERATED FILE，勿手改）。
  * 由 scripts/build.mjs 生成：marked 16.4.2 (MIT) + DOMPurify 3.4.17 (Apache-2.0/MPL-2.0) 内联。
- * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=af0ed067d68776b5。
+ * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=e03ca708ea8642f0。
  * 许可证：见 vendor/marked.LICENSE.md、vendor/purify.LICENSE 与 README「第三方」小节。
  */
 window.__ModuleLoader__.load({
@@ -2687,17 +2687,10 @@ module.exports = purify_default;
   }
 
   /* ---- 输入框 Markdown 格式工具栏 + Write / Preview（GitHub 评论框同款）---- */
-  /**
-   * g-003 的独立切换控件槽（历史常量保留给兼容读取，**不再注册**）。
-   * 切换入口已并进工具栏右侧：底部工具行不应再有独立控件。
-   */
-  var TOGGLE_SLOT = 'conversation.input.right'
   /** 格式工具栏与预览面板都注册进 composer 卡片内的浮层列表槽。 */
   var PREVIEW_SLOT = 'conversation.input.overlay'
-  var TOGGLE_ID = 'markdown-write-preview'
   var PREVIEW_ID = 'markdown-preview'
   var TOOLBAR_ID = 'markdown-format-toolbar'
-  var TOGGLE_ORDER = 997
   var PREVIEW_ORDER = 997
   /** 工具栏 order 与预览面板（997）协调：先挂工具栏，再挂预览面板。 */
   var TOOLBAR_ORDER = 996
@@ -2743,24 +2736,25 @@ module.exports = purify_default;
   }
 
   /**
-   * 格式工具栏文案 + Markdown 占位文本。
-   * 占位文本会真的写进草稿（用户随后替换），所以按界面语言本地化。
+   * 格式工具栏文案。
+   * 无选区时插入的是「空标记对」（`**|**`），没有占位文本可本地化；
+   * 只有链接的 URL 占位（`[|](url)` 里的 `url`）按语义保留。
    */
   var FORMAT_COPY = {
     zh: {
       group: 'Markdown 格式',
       tools: {
         heading: { label: '标题', hint: '标题：当前行在 H1 → H2 → H3 → 无 之间循环' },
-        bold: { label: '粗体', hint: '粗体：选中文字加粗；无选区时插入占位' },
-        italic: { label: '斜体', hint: '斜体：选中文字倾斜；无选区时插入占位' },
-        code: { label: '行内代码', hint: '行内代码：用反引号包裹；无选区时插入占位' },
+        bold: { label: '粗体', hint: '粗体：选中文字加粗；无选区时插入 **|**（光标在标记中间）' },
+        italic: { label: '斜体', hint: '斜体：选中文字倾斜；无选区时插入 *|*（光标在标记中间）' },
+        code: { label: '行内代码', hint: '行内代码：选中文字用反引号包裹；无选区时插入 `|`' },
         quote: { label: '引用', hint: '引用：对选区各行加“> ”前缀，再次点击取消' },
-        link: { label: '链接', hint: '链接：选中文字生成 [文字](url)，无选区时插入 [文本](url)' },
+        link: { label: '链接', hint: '链接：选中文字生成 [文字](url)，无选区时插入 [|](url)' },
         unordered: { label: '无序列表', hint: '无序列表：对选区各行加“- ”前缀，再次点击取消' },
         ordered: { label: '有序列表', hint: '有序列表：对选区各行加“1. ”前缀，再次点击取消' },
         task: { label: '任务列表', hint: '任务列表：对选区各行加“- [ ] ”前缀，再次点击取消' },
       },
-      placeholders: { bold: '粗体', italic: '斜体', code: '代码', link: '文本', url: 'url' },
+      placeholders: { url: 'url' },
       refusedChip: '选区包含引用卡片，已跳过格式化以保护引用内容。',
       refusedChannel: '宿主未提供 insertText 草稿通道，格式工具栏已降级为只读。',
       refusedInsert: '宿主拒绝了这次插入（草稿已变化或正在发送）。',
@@ -2769,16 +2763,16 @@ module.exports = purify_default;
       group: 'Markdown formatting',
       tools: {
         heading: { label: 'Heading', hint: 'Heading: cycles H1 → H2 → H3 → none on the current line' },
-        bold: { label: 'Bold', hint: 'Bold: wraps the selection; inserts a placeholder when collapsed' },
-        italic: { label: 'Italic', hint: 'Italic: wraps the selection; inserts a placeholder when collapsed' },
-        code: { label: 'Inline code', hint: 'Inline code: wraps in backticks; inserts a placeholder when collapsed' },
+        bold: { label: 'Bold', hint: 'Bold: wraps the selection; inserts **|** (caret in the middle) when collapsed' },
+        italic: { label: 'Italic', hint: 'Italic: wraps the selection; inserts *|* (caret in the middle) when collapsed' },
+        code: { label: 'Inline code', hint: 'Inline code: wraps the selection in backticks; inserts `|` when collapsed' },
         quote: { label: 'Quote', hint: 'Quote: prefixes every selected line with “> ”, click again to remove' },
-        link: { label: 'Link', hint: 'Link: [text](url) from the selection, or [text](url) placeholder' },
+        link: { label: 'Link', hint: 'Link: [text](url) from the selection, or [|](url) when collapsed' },
         unordered: { label: 'Bulleted list', hint: 'Bulleted list: prefixes every selected line with “- ”, click again to remove' },
         ordered: { label: 'Numbered list', hint: 'Numbered list: prefixes every selected line with “1. ”, click again to remove' },
         task: { label: 'Task list', hint: 'Task list: prefixes every selected line with “- [ ] ”, click again to remove' },
       },
-      placeholders: { bold: 'bold', italic: 'italic', code: 'code', link: 'text', url: 'url' },
+      placeholders: { url: 'url' },
       refusedChip: 'The selection contains a reference chip, so formatting was skipped to protect it.',
       refusedChannel: 'The host exposes no insertText draft channel; the formatting toolbar is read-only.',
       refusedInsert: 'The host refused this insertion (the draft changed or is being sent).',
@@ -3086,7 +3080,7 @@ module.exports = purify_default;
   /* Markdown 格式动作（纯函数：只算文本，不碰 DOM / 编辑器）             */
   /* ------------------------------------------------------------------ */
 
-  /** 包裹类动作的标记（占位文本在 FORMAT_COPY.placeholders 里，按语言取）。 */
+  /** 包裹类动作的标记（无选区时插入一对空标记，光标停在中间）。 */
   var WRAP_SPECS = {
     bold: { marker: '**' },
     italic: { marker: '*' },
@@ -3286,30 +3280,37 @@ module.exports = purify_default;
   }
 
   /**
-   * 光标是否正好落在「标题/粗体/…」之前插入的占位结构里（用于第二次点击 toggle 掉语法）。
-   * @returns {{start:number,end:number}|null} 需要整体替换掉的区间
+   * 光标是否正好落在一对**空标记**里（无选区插入后的位置），用于第二次点击 toggle 掉整对标记。
+   *
+   * 关键：必须要求「恰好一对」标记（外侧不是同字符），否则斜体 `*` 会把粗体的 `**` 当成一对
+   * `*` 删掉——`**|**` 点斜体必须保留粗体标记。
+   * @returns {{start:number,end:number}|null} 需要整体删除的区间
    */
-  function findWrapPlaceholder(draft, at, marker, placeholder) {
+  function findEmptyMarkerPair(draft, at, marker) {
+    var char = marker.charAt(0)
     var before = draft.slice(0, at)
     var after = draft.slice(at)
-    var head = marker + placeholder
-    // 光标紧跟在占位之后（插入完成时的位置）：… 标记 占位 | 标记 …
-    if (placeholder !== '' && before.slice(-head.length) === head && after.slice(0, marker.length) === marker) {
-      var start = before.length - head.length
-      if (start >= 0) return { start: start, end: at + marker.length }
+    // ① 光标在一对标记中间：**|**
+    if (before.slice(-marker.length) === marker && after.slice(0, marker.length) === marker) {
+      var openAt = at - marker.length
+      var isolatedOpen = openAt <= 0 || draft.charAt(openAt - 1) !== char
+      var isolatedClose = after.length <= marker.length || after.charAt(marker.length) !== char
+      if (isolatedOpen && isolatedClose) return { start: openAt, end: at + marker.length }
     }
-    // 光标在整段语法之后：… 标记 占位 标记 |
-    if (before.slice(-(marker.length + placeholder.length + marker.length)) === head + marker) {
-      return { start: at - (head.length + marker.length), end: at }
+    // ② 光标紧跟在一对空标记之后：****|
+    if (before.slice(-(marker.length * 2)) === marker + marker) {
+      var pairStart = at - marker.length * 2
+      var isolatedStart = pairStart <= 0 || draft.charAt(pairStart - 1) !== char
+      var isolatedEnd = after.length === 0 || after.charAt(0) !== char
+      if (isolatedStart && isolatedEnd) return { start: pairStart, end: at }
     }
     return null
   }
 
-  /** 包裹类动作：有选区包裹/取消，无选区先用两次 insertText 摆出「标记+占位+标记」。 */
-  function planWrap(action, draft, start, end, copy) {
+  /** 包裹类动作：有选区包裹/取消；无选区先用两次 insertText 摆出「空标记对」（光标在中间）。 */
+  function planWrap(action, draft, start, end) {
     var spec = WRAP_SPECS[action]
     var marker = spec.marker
-    var placeholder = copy.placeholders[action] || ''
     if (end > start) {
       var selected = draft.slice(start, end)
       if (selected.length > marker.length * 2
@@ -3324,16 +3325,15 @@ module.exports = purify_default;
       }
       return { kind: 'replace', start: start, end: end, text: marker + selected + marker }
     }
-    var existing = findWrapPlaceholder(draft, start, marker, placeholder)
+    var existing = findEmptyMarkerPair(draft, start, marker)
     if (existing !== null) {
-      return { kind: 'replace', start: existing.start, end: existing.end, text: placeholder }
+      return { kind: 'replace', start: existing.start, end: existing.end, text: '' }
     }
-    return { kind: 'affix', start: start, closing: marker, opening: marker + placeholder }
+    return { kind: 'affix', start: start, closing: marker, opening: marker }
   }
 
-  /** 链接动作：[选区](url) / [文本](url)，再次点击取消链接。 */
+  /** 链接动作：[选区](url) / [|](url)，无选区插入空链接（光标在 `[` 后），再次点击取消整段链接。 */
   function planLink(draft, start, end, copy) {
-    var text = copy.placeholders.link || 'text'
     var url = copy.placeholders.url || 'url'
     if (end > start) {
       var selected = draft.slice(start, end)
@@ -3352,7 +3352,7 @@ module.exports = purify_default;
         return { kind: 'replace', start: open, end: start + close + 1, text: inner }
       }
     }
-    return { kind: 'affix', start: start, closing: '](' + url + ')', opening: '[' + text }
+    return { kind: 'affix', start: start, closing: '](' + url + ')', opening: '[' }
   }
 
   /**
@@ -3377,7 +3377,7 @@ module.exports = purify_default;
     if (action === 'quote' || action === 'unordered' || action === 'ordered' || action === 'task') {
       return planLinePrefix(draft, start, end, action)
     }
-    if (action === 'bold' || action === 'italic' || action === 'code') return planWrap(action, draft, start, end, copy)
+    if (action === 'bold' || action === 'italic' || action === 'code') return planWrap(action, draft, start, end)
     if (action === 'link') return planLink(draft, start, end, copy)
     return { kind: 'noop', reason: 'unknown' }
   }
@@ -3426,8 +3426,8 @@ module.exports = purify_default;
       if (applied !== true && typeof warn === 'function') warn('format-insert', '宿主拒绝了这次插入（草稿已变化或正在发送）。')
       return applied === true
     }
-    // affix：先插入闭合标记（光标停在其后），再在它左侧插入「开始标记 + 占位」。
-    // 这样插入结束时键盘正好落在占位与闭合标记之间，可直接继续输入。
+    // affix：先插入闭合标记（光标停在其后），再在它左侧插入开始标记。
+    // 这样插入结束时键盘正好落在一对空标记中间（**|**），可直接继续输入。
     var at = clipboardOffsetToDetect(plan.start, occurrences)
     var first = false
     try {
@@ -3972,7 +3972,7 @@ module.exports = purify_default;
       return PREVIEW_COPY[resolveDocumentLang()]
     }
 
-    /** 会话语言 → 格式工具栏文案（占位文本会写进草稿，所以也要本地化）。 */
+    /** 会话语言 → 格式工具栏文案（含链接 URL 占位）。 */
     function resolveFormatCopy() {
       return FORMAT_COPY[resolveDocumentLang()]
     }
@@ -4744,12 +4744,9 @@ module.exports = purify_default;
       TEXT_NODE_SLOT: TEXT_NODE_SLOT,
       ASSISTANT_ROOT_SELECTOR: ASSISTANT_ROOT_SELECTOR,
       SKIP_SELECTOR: SKIP_SELECTOR,
-      TOGGLE_SLOT: TOGGLE_SLOT,
       PREVIEW_SLOT: PREVIEW_SLOT,
-      TOGGLE_ID: TOGGLE_ID,
       PREVIEW_ID: PREVIEW_ID,
       TOOLBAR_ID: TOOLBAR_ID,
-      TOGGLE_ORDER: TOGGLE_ORDER,
       PREVIEW_ORDER: PREVIEW_ORDER,
       TOOLBAR_ORDER: TOOLBAR_ORDER,
       TOOLBAR_GAP_PX: TOOLBAR_GAP_PX,
