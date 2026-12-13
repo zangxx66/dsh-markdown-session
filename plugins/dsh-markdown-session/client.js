@@ -1,7 +1,7 @@
 /**
  * dsh-markdown-session — 浏览器半边（GENERATED FILE，勿手改）。
  * 由 scripts/build.mjs 生成：marked 16.4.2 (MIT) + DOMPurify 3.4.17 (Apache-2.0/MPL-2.0) 内联。
- * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=3586bc5d2088eb96。
+ * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=27ab29ef50d8b8a5。
  * 许可证：见 vendor/marked.LICENSE.md、vendor/purify.LICENSE 与 README「第三方」小节。
  */
 window.__ModuleLoader__.load({
@@ -3048,6 +3048,84 @@ module.exports = purify_default;
     }
   }
 
+  /** 元素自己有没有布局盒子（display:contents 的槽锚点 rect 为零，需要下钻）。 */
+  function laidOutBoxOf(element) {
+    try {
+      if (element === null || element === undefined || typeof element.getBoundingClientRect !== 'function') return null
+      var rect = element.getBoundingClientRect()
+      if (rect === null || rect === undefined) return null
+      var height = Number(rect.height)
+      if (!isFinite(height) || height <= 0) return null
+      return rect
+    } catch (error) {
+      return null
+    }
+  }
+
+  /**
+   * 在一个槽锚点里找第一个有布局盒子的后代（`display:contents` 的 `[data-slot]`
+   * 包装本身没有尺寸，真正的附件条/附件项是它的子元素）。
+   * @param element - 起始元素
+   * @param depth - 递归深度上限（防御异常结构）
+   * @returns 有非零高度的元素或 null
+   */
+  function firstLaidOutElement(element, depth) {
+    if (laidOutBoxOf(element) !== null) return element
+    var level = depth === undefined ? 0 : depth
+    if (level >= 4) return null
+    var children = element !== null && element !== undefined ? element.children : null
+    if (children === null || children === undefined) return null
+    for (var index = 0; index < children.length; index++) {
+      var found = firstLaidOutElement(children[index], level + 1)
+      if (found !== null) return found
+    }
+    return null
+  }
+
+  /**
+   * 卡片流式内容的起点：`[data-composer-overlay]` 之后、`[data-input-scroll]` 之前，
+   * 第一个真正占位的元素（通常是附件条 `rail`，没有附件时就是编辑器滚动盒本身）。
+   * 工具栏固定在它的顶端（= 卡片内容顶部），让位 padding 也加在它身上：
+   * 这样附件出现在工具栏**下方**，正文再往下，顺序永远是 工具栏 → 附件 → 正文。
+   * 只读结构关系（元素子节点顺序 + display:contents 下钻），不依赖构建 hash 类名。
+   * @returns {Element | null} 流式起点元素
+   */
+  function findComposerFlowStart(card, scroll) {
+    try {
+      if (card === null || card === undefined) return scroll === undefined ? null : scroll
+      var children = card.children
+      if (children === null || children === undefined) return scroll === undefined ? null : scroll
+      for (var index = 0; index < children.length; index++) {
+        var child = children[index]
+        if (child === scroll) break
+        if (child === null || child === undefined) continue
+        // 跳过绝对定位的 overlay 锚点（没有 data 语义时按位置关系也不碍事：它没有布局盒子）
+        if (typeof child.getAttribute === 'function' && child.getAttribute('data-composer-overlay') !== null) continue
+        var candidate = firstLaidOutElement(child)
+        if (candidate !== null) return candidate
+      }
+      return scroll === undefined ? null : scroll
+    } catch (error) {
+      return scroll === undefined ? null : scroll
+    }
+  }
+
+  /** 流式起点元素相对卡片顶部的偏移（px，取整）；量不到返回 null。 */
+  function measureFlowTop(card, flow) {
+    try {
+      if (card === null || card === undefined || flow === null || flow === undefined) return null
+      if (typeof card.getBoundingClientRect !== 'function' || typeof flow.getBoundingClientRect !== 'function') return null
+      var cardRect = card.getBoundingClientRect()
+      var flowRect = flow.getBoundingClientRect()
+      if (cardRect === null || cardRect === undefined || flowRect === null || flowRect === undefined) return null
+      var top = Math.round(flowRect.top - cardRect.top)
+      if (!(top >= 0)) return null
+      return top
+    } catch (error) {
+      return null
+    }
+  }
+
   /**
    * 进入 Preview 时把焦点从 contenteditable 上撤下来（只 blur，不改编辑器任何属性）。
    * @param activeElement - 通常是 document.activeElement
@@ -4125,6 +4203,32 @@ module.exports = purify_default;
     }
 
     /**
+     * 读卡片的上左/上右圆角（工具栏背景要跟卡片圆角贴合，露出直角会像一块深色方块）。
+     * 只读计算样式，不硬编码像素值；读不到时按 0px（直角）处理，退化表现与旧版一致。
+     * @returns {{ topLeft: string, topRight: string }}
+     */
+    function readCardCornerRadius(card) {
+      var none = { topLeft: '0px', topRight: '0px' }
+      try {
+        if (card === null || card === undefined) return none
+        if (win === null || win === undefined || typeof win.getComputedStyle !== 'function') return none
+        var style = win.getComputedStyle(card)
+        if (style === null || style === undefined) return none
+        function firstToken(value) {
+          var text = value === undefined || value === null ? '' : String(value).trim()
+          var token = text.split(/\s+/)[0]
+          return token === '' ? '0px' : token
+        }
+        return {
+          topLeft: firstToken(style.borderTopLeftRadius),
+          topRight: firstToken(style.borderTopRightRadius),
+        }
+      } catch (error) {
+        return none
+      }
+    }
+
+    /**
      * 生成 composer 的两个槽组件：
      *   ① 格式工具栏（含 Write/Preview 分段切换）—— 注册进 conversation.input.overlay
      *   ② 预览面板（含同一套切换）—— 注册进 conversation.input.overlay
@@ -4346,8 +4450,10 @@ module.exports = purify_default;
           return function () { store.attachHost(null) }
         }, [store, setHost])
 
-        // ② 给编辑器让位：量编辑器盒子与自身高度 → 写 padding-top（快照保护）。
-        //    Preview 模式**保留**让位 padding：预览面板把 Write/Preview 切换行放进让位区，
+        // ② 给「卡片流式内容起点」让位：工具栏固定在卡片内容顶部，让位 padding 加在
+        //    流式起点上（有附件时是附件条，没有时是编辑器滚动盒），于是顺序永远是
+        //    工具栏 → 附件 → 正文；工具栏 top 不随附件出现而下移。
+        //    Preview 模式**保留**让位 padding：预览面板的切换行落在让位区里，
         //    正文才有高度（否则单行草稿时头部会吃掉全部面板高度）。
         //    还原只发生在卸载 / 结构不可用 / 门禁关闭时（见 ③），不随 mode 变化。
         useLayoutEffect(function () {
@@ -4374,9 +4480,8 @@ module.exports = purify_default;
               warnOnce('composer-geometry', '测不到 composer 编辑器盒子，Markdown 格式工具栏已静默关闭。')
               return
             }
-            // 只允许给「编辑器滚动盒」让位：绝不往 contenteditable 本身写样式。
             var scroll = typeof card.querySelector === 'function' ? card.querySelector(COMPOSER_BOX_SELECTOR) : null
-            if (scroll === null || scroll === undefined || scroll !== box.editor) {
+            if (scroll === null || scroll === undefined) {
               if (paddedRef.current !== null) {
                 restoreEditorPadding(paddedRef.current)
                 paddedRef.current = null
@@ -4385,19 +4490,49 @@ module.exports = purify_default;
               warnOnce('composer-geometry', '找不到编辑器滚动盒（[data-input-scroll]），Markdown 格式工具栏已静默关闭。')
               return
             }
-            if (paddedRef.current !== null && paddedRef.current !== box.editor) {
+            // 流式起点：overlay 锚点之后、滚动盒之前的第一个有盒子的元素（附件条/滚动盒）。
+            // 绝不往 contenteditable 本身写样式：起点只能是滚动盒或它之前的容器。
+            var flowStart = findComposerFlowStart(card, scroll)
+            if (flowStart === null || flowStart === undefined || flowStart === box.editor) {
+              flowStart = scroll
+            }
+            if (flowStart === card.querySelector(COMPOSER_INPUT_SELECTOR)) {
+              if (paddedRef.current !== null) {
+                restoreEditorPadding(paddedRef.current)
+                paddedRef.current = null
+              }
+              setGeometry(null)
+              warnOnce('composer-geometry', '找不到可让位的容器（[data-input-scroll]），Markdown 格式工具栏已静默关闭。')
+              return
+            }
+            var flowTop = measureFlowTop(card, flowStart)
+            if (flowTop === null) {
+              if (paddedRef.current !== null) {
+                restoreEditorPadding(paddedRef.current)
+                paddedRef.current = null
+              }
+              setGeometry(null)
+              warnOnce('composer-geometry', '测不到卡片流式起点，Markdown 格式工具栏已静默关闭。')
+              return
+            }
+            if (paddedRef.current !== null && paddedRef.current !== flowStart) {
               restoreEditorPadding(paddedRef.current)
               paddedRef.current = null
             }
             var node = rootRef.current
             var toolbarHeight = node === null ? toolbarHeightRef.current : measureElementHeight(node)
             if (node !== null) toolbarHeightRef.current = toolbarHeight
-            applyEditorPadding(box.editor, toolbarHeight + TOOLBAR_GAP_PX)
-            paddedRef.current = box.editor
-            var top = box.top
+            applyEditorPadding(flowStart, toolbarHeight + TOOLBAR_GAP_PX)
+            paddedRef.current = flowStart
+            // 圆角贴合：让工具栏顶部两角与卡片圆角一致，避免卡片圆角外露出直角背景块。
+            var radius = readCardCornerRadius(card)
+            var top = flowTop
             setGeometry(function (previous) {
-              if (previous !== null && previous !== undefined && previous.top === top) return previous
-              return { top: top }
+              if (previous !== null && previous !== undefined && previous.top === top
+                && previous.radius !== undefined
+                && previous.radius.topLeft === radius.topLeft
+                && previous.radius.topRight === radius.topRight) return previous
+              return { top: top, radius: radius }
             })
           }
           sync()
@@ -4511,8 +4646,16 @@ module.exports = purify_default;
         }
 
         var style = {}
-        if (geometry !== null && geometry !== undefined) style.top = geometry.top + 'px'
-        else style.visibility = 'hidden'
+        if (geometry !== null && geometry !== undefined) {
+          style.top = geometry.top + 'px'
+          // 顶部两角与卡片圆角一致：卡片圆角之外不会露出工具栏的直角背景块。
+          if (geometry.radius !== undefined && geometry.radius !== null) {
+            style.borderTopLeftRadius = geometry.radius.topLeft
+            style.borderTopRightRadius = geometry.radius.topRight
+          }
+        } else {
+          style.visibility = 'hidden'
+        }
 
         return React.createElement('div', {
           ref: rootRef,
@@ -4555,14 +4698,15 @@ module.exports = purify_default;
         }, [mode, draft])
 
         /**
-         * 预览面板几何：覆盖「让位区（放 Write/Preview 切换行）+ 编辑器正文区」。
+         * 预览面板几何：只盖「正文区」（附件保持可见），切换行画在面板上方的让位区里。
          *
-         * 让位区就是我们写给 `[data-input-scroll]` 的 padding-top：它在滚动盒内部，
-         * 所以滚动盒的 rect 本身已经包含让位区（top 不变、height 多出 paddedTop）。
-         *   - 有滚动盒（正常路径）：top = 滚动盒 top，height = 滚动盒 height
-         *     （= 让位区 + 正文；底部恰好停在编辑器盒子底，不压发送按钮）；
-         *   - 只有正文盒（降级路径）：top = 正文 top - paddedTop，height = paddedTop + 正文高度。
+         *   top    = 正文盒（[data-composer-input]）的 top（没有附件时 = 滚动盒 top + 让位 padding）
+         *   bottom = 编辑器滚动盒的 bottom（底部恰好在编辑器盒子上，不压发送按钮）
+         *   band   = 让位区高度（我们写在流式起点上的 padding-top），交给浮动头部使用
+         *   stripTop = 让位区顶端相对面板的偏移（负数 → 面板上方）
+         *
          * 正文盒可能比可视区高（长草稿可滚动），所以绝不拿正文底去撑面板底。
+         * 降级（只有正文盒、没有滚动盒）时 band=0，头部退回面板内的行内布局。
          */
         function measurePreviewGeometry() {
           var host = store.getHost()
@@ -4571,17 +4715,15 @@ module.exports = purify_default;
           var scroll = host !== null && host !== undefined && typeof host.querySelector === 'function'
             ? host.querySelector(COMPOSER_BOX_SELECTOR)
             : null
-          var paddedTop = appliedEditorPadding(scroll === null || scroll === undefined ? box.editor : scroll)
           var content = measureComposerContentBox(host)
-          var top
-          var bottom
-          if (scroll !== null && scroll !== undefined && box.editor === scroll) {
-            top = box.top
-            bottom = box.top + box.height
-          } else if (content !== null) {
-            top = content.top - paddedTop
-            bottom = content.top + content.height
-          } else {
+          // 让位区在「流式起点」上（有附件时是附件条，没有时是滚动盒）；预览面板只盖正文区，
+          // 附件仍然可见；切换行画在让位区里（面板上方的浮动头）。
+          var flow = findComposerFlowStart(host, scroll === null || scroll === undefined ? box.editor : scroll)
+          var band = flow === null || flow === undefined ? 0 : appliedEditorPadding(flow)
+          var flowTop = flow === null || flow === undefined ? null : measureFlowTop(host, flow)
+          var top = content === null ? box.top : content.top
+          var bottom = box.top + box.height
+          if (!(bottom > top)) {
             top = box.top
             bottom = box.top + box.height
           }
@@ -4589,7 +4731,14 @@ module.exports = purify_default;
           if (bottom < top) bottom = top
           var height = Math.round(bottom - top)
           if (!(height > 0)) return null
-          return { top: Math.round(top), height: height, editor: box.editor }
+          return {
+            top: Math.round(top),
+            height: height,
+            band: band > 0 ? Math.round(band) : 0,
+            stripTop: flowTop === null ? 0 : Math.round(flowTop - top),
+            radius: readCardCornerRadius(host),
+            editor: box.editor,
+          }
         }
 
         useLayoutEffect(function () {
@@ -4623,6 +4772,17 @@ module.exports = purify_default;
         var locked = phase !== 'plain'
         var selectMode = makeModeSelector(store, sessionId)
         var empty = draft.trim() === ''
+        // 让位区（band > 0）里画浮动头部：切换行落在面板上方的让位区，不占正文高度；
+        // 降级（band = 0）时退回面板内的行内头部。
+        var floating = geometry.band > 0
+        var headStyle = floating
+          ? {
+            top: geometry.stripTop + 'px',
+            height: geometry.band + 'px',
+            borderTopLeftRadius: geometry.radius === undefined ? '0px' : geometry.radius.topLeft,
+            borderTopRightRadius: geometry.radius === undefined ? '0px' : geometry.radius.topRight,
+          }
+          : undefined
         return React.createElement('div', {
           className: 'dsh-md-preview',
           'data-dsh-md': 'preview',
@@ -4638,6 +4798,8 @@ module.exports = purify_default;
           key: 'head',
           className: 'dsh-md-preview-head',
           'data-dsh-md-preview-head': '1',
+          'data-dsh-md-preview-head-floating': floating ? '1' : undefined,
+          style: headStyle,
         }, renderModeSwitch(mode, locked, copy, selectMode)),
         empty
           ? React.createElement('div', {
@@ -4989,7 +5151,9 @@ module.exports = purify_default;
        contenteditable 的 DOM 与属性。浮层几何（top/height）同样由测量得出，
        因此它只盖住编辑器、绝不盖住底部工具行（发送按钮始终可点）。
        这里只给外观与兜底；--dsw-* 变量与消息侧共用，浅/深色自动适配。 ---- */
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-toolbar]{position:absolute;left:0;right:0;z-index:1;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px;padding:3px 12px;border-radius:0;background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-secondary);white-space:nowrap}',
+    /* 背景与卡片同色 + 顶部两角由 JS 按卡片计算圆角动态写入（见 FormatToolbar），
+       这样卡片圆角之外不会露出直角背景块；底部一条细分隔线把工具栏和正文分开。 */
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-toolbar]{position:absolute;left:0;right:0;z-index:1;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px;padding:3px 12px;overflow:hidden;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-secondary);white-space:nowrap}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tools]{display:flex;align-items:center;gap:1px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tools]::-webkit-scrollbar{display:none}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-tool]{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:26px;height:24px;min-width:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;line-height:1;cursor:pointer;appearance:none}',
@@ -5006,9 +5170,11 @@ module.exports = purify_default;
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode][aria-pressed="true"]{background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-primary);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]:disabled{opacity:.5;cursor:default}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-mode-switch] [data-dsh-md-mode]:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview]{position:absolute;left:0;right:0;z-index:2;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;padding:0 14px 6px;white-space:normal;overflow-wrap:anywhere;background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px))}',
-    /* 头部正好落在让位区（约 36px）里：切换行 ~24px + 上下留白，body 至少保留一行高度。 */
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview]{position:absolute;left:0;right:0;z-index:2;box-sizing:border-box;display:flex;flex-direction:column;overflow:visible;padding:0 14px 6px;white-space:normal;overflow-wrap:anywhere;background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px))}',
+    /* 行内头部（降级路径：没有让位区时） */
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-head]{display:flex;align-items:center;justify-content:flex-end;flex:0 0 auto;padding:2px 0 4px}',
+    /* 浮动头部（正常路径）：落在面板上方的让位区里，不占正文高度；附件在它下方、面板之外。 */
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-head][data-dsh-md-preview-head-floating]{position:absolute;left:0;right:0;z-index:3;box-sizing:border-box;padding:0 12px;overflow:visible;background:var(--dsw-specific-input-major);border-bottom:1px solid var(--dsw-alias-border-l1)}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-body]{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] > :first-child{margin-top:0}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] > :last-child{margin-bottom:0}',

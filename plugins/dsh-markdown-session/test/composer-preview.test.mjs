@@ -309,27 +309,65 @@ function createFakeStyle(initial = {}) {
   return style
 }
 
+function paddingOf(style) {
+  const parsed = parseFloat(style === undefined || style === null ? '' : style.getPropertyValue('padding-top'))
+  return isFinite(parsed) ? parsed : 0
+}
+
+/**
+ * composer 卡片替身：编辑器滚动盒 + 正文盒（+ 可选附件条）。
+ *
+ * 布局模型：
+ *  - 没有附件时，让位 padding 写在滚动盒上（滚动盒 top 不变、height 多出 padding）；
+ *  - 有附件时，附件条（`rail`）从 `editorBox.top` 开始，让位 padding 写在它上面，
+ *    滚动盒被推到附件条下方，正文盒跟着滚动盒走。
+ * @param options.attachmentsHeight - 附件条内容高度（>0 时模拟「有附件」）
+ * @param options.cardRadius - 卡片圆角（工具栏读它做顶部圆角贴合）
+ */
 function createFakeCard(editorBox, cardBox, options = {}) {
   const editorStyle = createFakeStyle(options.paddingTop === undefined ? {} : { 'padding-top': options.paddingTop })
-  const paddingTop = () => {
-    const parsed = parseFloat(editorStyle.getPropertyValue('padding-top'))
-    return isFinite(parsed) ? parsed : 0
+  const attachmentsHeight = options.attachmentsHeight === undefined ? 0 : options.attachmentsHeight
+  const railStyle = createFakeStyle()
+  const rail = {
+    nodeType: 1,
+    style: railStyle,
+    children: [],
+    getBoundingClientRect: () => ({ top: editorBox.top, height: attachmentsHeight + paddingOf(railStyle) }),
   }
+  const attachmentsAnchor = {
+    nodeType: 1,
+    style: createFakeStyle(),
+    children: attachmentsHeight > 0 ? [rail] : [],
+    getBoundingClientRect: () => ({ top: editorBox.top, height: 0 }),
+  }
+  const scrollTop = () => editorBox.top + (attachmentsHeight > 0 ? attachmentsHeight + paddingOf(railStyle) : 0)
   const editor = {
     nodeType: 1,
-    // 滚动盒：加上让位 padding 后整体变高（padding 在盒子内部，top 不变）。
-    getBoundingClientRect: () => ({ top: editorBox.top, height: editorBox.height + paddingTop() }),
+    // 滚动盒：加让位 padding 后整体变高（padding 在盒内，top 不变）。
+    getBoundingClientRect: () => ({
+      top: scrollTop(),
+      height: editorBox.height + (attachmentsHeight > 0 ? 0 : paddingOf(editorStyle)),
+    }),
     querySelectorAll: () => [],
     style: editorStyle,
   }
   const input = {
     nodeType: 1,
     // 正文盒：位于让位区下方、高度不受 padding 影响。
-    getBoundingClientRect: () => ({ top: editorBox.top + paddingTop(), height: editorBox.height }),
+    getBoundingClientRect: () => ({
+      top: scrollTop() + (attachmentsHeight > 0 ? 0 : paddingOf(editorStyle)),
+      height: editorBox.height,
+    }),
     querySelectorAll: () => [],
+    style: createFakeStyle(),
   }
   const card = {
     nodeType: 1,
+    style: createFakeStyle({
+      'border-top-left-radius': options.cardRadius === undefined ? '0px' : options.cardRadius,
+      'border-top-right-radius': options.cardRadius === undefined ? '0px' : options.cardRadius,
+    }),
+    children: [attachmentsAnchor, editor],
     querySelector(selector) {
       if (selector === '[data-input-scroll]') return editor
       if (selector === '[data-composer-input]') return input
@@ -337,7 +375,7 @@ function createFakeCard(editorBox, cardBox, options = {}) {
     },
     getBoundingClientRect: () => cardBox,
   }
-  return { card, editor, input }
+  return { card, editor, input, rail, attachmentsAnchor }
 }
 
 /** 极简 DOM 元素替身（预览链接点击用）。 */
@@ -366,10 +404,15 @@ function createHarness(options = {}) {
       // 计算样式只复刻本插件用到的两个字段：预览检测的 textOverflow 与让位读回的 paddingTop。
       getComputedStyle: (element) => {
         const style = element === null || element === undefined ? null : element.style
-        const raw = style !== null && style !== undefined && typeof style.getPropertyValue === 'function'
-          ? style.getPropertyValue('padding-top')
-          : ''
-        return { textOverflow: 'clip', paddingTop: raw === '' ? '0px' : raw }
+        const read = (name) => (style !== null && style !== undefined && typeof style.getPropertyValue === 'function'
+          ? style.getPropertyValue(name)
+          : '')
+        return {
+          textOverflow: 'clip',
+          paddingTop: read('padding-top') === '' ? '0px' : read('padding-top'),
+          borderTopLeftRadius: read('border-top-left-radius') === '' ? '0px' : read('border-top-left-radius'),
+          borderTopRightRadius: read('border-top-right-radius') === '' ? '0px' : read('border-top-right-radius'),
+        }
       },
       console: { warn: (message) => warned.push(String(message)) },
       open: (href) => { opened.push(href); return null },
@@ -906,7 +949,7 @@ test('格式工具栏：点 Preview → 工具栏隐藏、面板头部保留切�
   assert.equal(editor.style.getPropertyValue('padding-top'), (harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX) + 'px', '切回 Write 必须重新让位')
 })
 
-test('预览面板（单行草稿）：覆盖让位区 + 编辑器区，body 至少保留一行，底部不越过编辑器盒子', () => {
+test('预览面板（单行草稿）：只盖正文区，切换行在让位区，body 至少一行，底部不越过编辑器盒子', () => {
   const { card, editor } = createFakeCard({ top: 120, height: 40 }, { top: 100, height: 300 })
   const harness = createHarness({ card })
   const band = harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX
@@ -920,20 +963,97 @@ test('预览面板（单行草稿）：覆盖让位区 + 编辑器区，body 至
 
   const root = findElement(panel.tree, (node) => node.props !== undefined && node.props['data-dsh-md-preview'] !== undefined)
   assert.ok(root, 'Preview 模式必须渲染预览面板')
-  // 卡片坐标：编辑器滚动盒 top=20、height=40+36=76；正文盒 top=56、height=40。
-  assert.equal(root.props.style.top, '20px', '面板顶端必须从让位区顶端开始')
-  assert.equal(root.props.style.height, '76px', '面板高度 = 让位区 + 编辑器区')
-  const height = parseFloat(root.props.style.height)
-  const headEstimate = 24 // 切换行自身高度（CSS 里 head 的上下留白另算）
+  // 卡片坐标：滚动盒 top=20、height=40+36=76；正文盒 top=56、height=40 → 面板只盖正文区。
+  assert.equal(root.props.style.top, '56px', '面板顶端必须从正文区顶端开始（让位区留给切换行）')
+  assert.equal(root.props.style.height, '40px', '面板高度 = 正文可视高度')
+  const header = findElement(root, (node) => node.props !== undefined && node.props['data-dsh-md-preview-head'] !== undefined)
+  assert.ok(header, '缺少切换行头部')
+  assert.equal(header.props['data-dsh-md-preview-head-floating'], '1', '有让位区时头部必须浮动')
+  assert.equal(header.props.style.top, '-' + band + 'px', '浮动头部必须落在面板上方的让位区里')
+  assert.equal(header.props.style.height, band + 'px', '浮动头部高度 = 让位区高度')
   const lineHeight = 22
-  assert.ok(height >= headEstimate + lineHeight, '单行草稿时面板高度必须容得下头部 + 至少一行正文: ' + height)
-  const panelBottom = parseFloat(root.props.style.top) + height
+  assert.ok(parseFloat(root.props.style.height) >= lineHeight, '单行草稿时面板至少保留一行正文: ' + root.props.style.height)
+  const panelBottom = parseFloat(root.props.style.top) + parseFloat(root.props.style.height)
   const editorBottom = 20 + 40 + band
   assert.ok(panelBottom <= editorBottom, '面板底部不得越过编辑器盒子（不压发送按钮）: ' + panelBottom + ' vs ' + editorBottom)
 
   // 卸载：让位 padding 还原
   toolbar.view.unmount()
   assert.equal(editor.style.getPropertyValue('padding-top'), '', '卸载必须按快照还原让位 padding')
+})
+
+test('工具栏圆角贴合：按卡片计算圆角写入顶部两角（不硬编码 px、不露出直角块）', () => {
+  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 }, { cardRadius: '28px' })
+  const harness = createHarness({ card })
+  const toolbar = mountToolbar(harness)
+  const root = findElement(toolbar.view.tree, (node) => node.props !== undefined && node.props['data-dsh-md-toolbar'] !== undefined)
+  assert.ok(root, '必须渲染格式工具栏')
+  assert.equal(root.props.style.borderTopLeftRadius, '28px', '工具栏左上圆角必须等于卡片圆角')
+  assert.equal(root.props.style.borderTopRightRadius, '28px', '工具栏右上圆角必须等于卡片圆角')
+  toolbar.view.unmount()
+
+  // 读不到圆角（0px）时保持直角，不写无意义的内联值
+  const plain = createHarness({ card: createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 }).card })
+  const plainToolbar = mountToolbar(plain)
+  const plainRoot = findElement(plainToolbar.view.tree, (node) => node.props !== undefined && node.props['data-dsh-md-toolbar'] !== undefined)
+  assert.equal(plainRoot.props.style.borderTopLeftRadius, '0px', '卡片无圆角时按 0px 处理（与旧版一致）')
+  plainToolbar.view.unmount()
+})
+
+test('附件占位：工具栏固定在卡片顶部，让位加在附件条上（工具栏 → 附件 → 正文）', () => {
+  const { card, editor, rail, input } = createFakeCard(
+    { top: 120, height: 96 },
+    { top: 100, height: 360 },
+    { attachmentsHeight: 64, cardRadius: '28px' },
+  )
+  const harness = createHarness({ card })
+  const band = harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX
+  const toolbar = mountToolbar(harness, { draft: '正文一行', start: 0, end: 0 })
+  const root = findElement(toolbar.view.tree, (node) => node.props !== undefined && node.props['data-dsh-md-toolbar'] !== undefined)
+  assert.ok(root, '必须渲染格式工具栏')
+  // 工具栏 top 固定为卡片内容顶部（附件条顶部），不随附件下移
+  assert.equal(root.props.style.top, '20px', '工具栏必须固定在卡片内容顶部')
+  assert.equal(rail.style.getPropertyValue('padding-top'), band + 'px', '让位 padding 必须加在附件条上')
+  assert.equal(editor.style.getPropertyValue('padding-top'), '', '有附件时滚动盒不再加让位 padding')
+  // 附件条：top=120、高度=64+36=100 → 正文/滚动盒在它下方
+  assert.equal(rail.getBoundingClientRect().top, 120)
+  assert.equal(rail.getBoundingClientRect().height, 64 + band)
+  assert.equal(editor.getBoundingClientRect().top, 120 + 64 + band, '正文必须整体位于附件条下方')
+  assert.equal(input.getBoundingClientRect().top, 120 + 64 + band, '正文盒跟随滚动盒')
+  const railContentTop = rail.getBoundingClientRect().top - 100 + band // 卡片坐标：附件条顶部 + 让位区
+  assert.ok(
+    parseFloat(root.props.style.top) + harness.session.TOOLBAR_FALLBACK_HEIGHT <= railContentTop,
+    '工具栏底部必须在附件内容之前: ' + (parseFloat(root.props.style.top) + harness.session.TOOLBAR_FALLBACK_HEIGHT) + ' vs ' + railContentTop,
+  )
+  toolbar.view.unmount()
+  assert.equal(rail.style.getPropertyValue('padding-top'), '', '卸载必须还原附件条的让位 padding')
+})
+
+test('附件占位：Preview 面板只盖正文、附件可见、切换行在顶部让位区', () => {
+  const { card, rail } = createFakeCard(
+    { top: 120, height: 96 },
+    { top: 100, height: 360 },
+    { attachmentsHeight: 64, cardRadius: '28px' },
+  )
+  const harness = createHarness({ card })
+  const band = harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX
+  const toolbar = mountToolbar(harness, { draft: '正文一行', start: 0, end: 0 })
+  const panel = harness.runtime.mount(harness.panelComponent, toolbar.props)
+  modeButtons(toolbar.view.tree)[1].props.onClick({})
+  toolbar.sync()
+  panel.flush()
+
+  const root = findElement(panel.tree, (node) => node.props !== undefined && node.props['data-dsh-md-preview'] !== undefined)
+  assert.ok(root, 'Preview 模式必须渲染预览面板')
+  // 卡片坐标：附件条 [20, 20+64+36=120]；滚动盒/正文 top=120、height=96 → 面板只盖正文
+  assert.equal(root.props.style.top, '120px', '面板只盖正文区（附件仍可见）')
+  assert.equal(root.props.style.height, '96px')
+  const header = findElement(root, (node) => node.props !== undefined && node.props['data-dsh-md-preview-head'] !== undefined)
+  assert.equal(header.props['data-dsh-md-preview-head-floating'], '1')
+  assert.equal(header.props.style.top, '-' + (64 + band) + 'px', '切换行回到卡片顶部让位区（附件上方）')
+  assert.equal(header.props.style.height, band + 'px')
+  assert.ok(parseFloat(root.props.style.top) >= rail.getBoundingClientRect().top - 100 + 64 + band - 1, '面板不得盖住附件'
+  )
 })
 
 test('降级：只有正文盒（无 [data-input-scroll]）时工具栏零改动，预览面板按正文盒定位', () => {

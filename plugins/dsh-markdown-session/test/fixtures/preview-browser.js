@@ -256,6 +256,7 @@ function boot() {
   var card = document.getElementById('composer-card')
   var editor = document.querySelector('[data-input-scroll]')
   var composerInput = document.querySelector('[data-composer-input]')
+  var attachmentsRail = document.getElementById('attachments-rail')
   var rightMount = document.getElementById('right-mount')
   var overlayMount = document.getElementById('overlay-mount')
   var sendButton = document.getElementById('send')
@@ -462,10 +463,26 @@ function boot() {
 
   var query = new URLSearchParams(location.search)
 
+  /** 截图模式：切换附件占位，并把布局同步到工具栏/面板（等价于真实 ResizeObserver 回调）。 */
+  function syncLayoutWithAttachments(showAttachments) {
+    attachmentsRail.hidden = !showAttachments
+    flushAll()
+    if (toolbarNode() !== null) {
+      var toPreview = modeButton('toolbar', 'preview')
+      if (toPreview !== null) toPreview.click()
+      flushAll()
+      var backToWrite = modeButton('panel', 'write')
+      if (backToWrite !== null) backToWrite.click()
+      flushAll()
+    }
+  }
+
   if (query.get('mode') === 'preview') {
     var previewDraft = query.get('empty') === '1' ? '   ' : (query.get('short') === '1' ? '一行**粗体**草稿' : SAMPLE)
     syncDraft(previewDraft)
     flushAll()
+    if (query.get('attachments') === '1') syncLayoutWithAttachments(true)
+    else flushAll()
     var previewButton = modeButton('toolbar', 'preview')
     if (previewButton !== null) previewButton.click()
     flushAll()
@@ -477,6 +494,7 @@ function boot() {
   if (query.get('mode') === 'write') {
     syncDraft(query.get('empty') === '1' ? '' : SAMPLE)
     flushAll()
+    if (query.get('attachments') === '1') syncLayoutWithAttachments(true)
     if (query.get('format') === '1') {
       syncDraft('选中这段文字再加粗')
       selectRange(2, 6)
@@ -496,7 +514,14 @@ function boot() {
   /* ------------------------------------------------------------------ */
 
   var results = []
-  var observed = { toolbarHeight: null, previewHeight: null, shortPreviewHeight: null, shortBodyHeight: null }
+  var observed = {
+    toolbarHeight: null,
+    previewHeight: null,
+    shortPreviewHeight: null,
+    shortBodyHeight: null,
+    attachmentBand: null,
+    attachmentPanelTop: null,
+  }
   var output = document.getElementById('e2e-results')
 
   function record(name, error) {
@@ -582,10 +607,16 @@ function boot() {
     var sendRect = sendButton.getBoundingClientRect()
     var cardRect = card.getBoundingClientRect()
     assert(toolbarRect.bottom <= inputRect.top + 1, '工具栏不得遮挡正文: ' + toolbarRect.bottom + ' vs ' + inputRect.top)
-    assert(toolbarRect.top >= editorRect.top - 1, '工具栏必须贴在编辑器盒子上方: ' + toolbarRect.top + ' vs ' + editorRect.top)
+    assert(toolbarRect.top >= editorRect.top - 1, '工具栏必须贴在编辑器内容顶部: ' + toolbarRect.top + ' vs ' + editorRect.top)
     assertEqual(rectsOverlap(toolbarRect, sendRect), false, '工具栏不得压住发送按钮')
     assert(toolbarRect.left >= cardRect.left - 1 && toolbarRect.right <= cardRect.right + 1, '工具栏不得越出 composer 卡片')
     assertEqual(editor.style.paddingTop, expectedPadding(), '编辑器必须为工具栏让出空间（padding-top）')
+    // 缺陷 1：工具栏顶部两角必须与卡片圆角一致（否则卡片圆角外会露出直角深色块）
+    var cardStyle = window.getComputedStyle(card)
+    var toolbarStyle = window.getComputedStyle(node)
+    assert(parseFloat(toolbarStyle.borderTopLeftRadius) > 0, '工具栏左上角必须有圆角（不得是直角）')
+    assertEqual(toolbarStyle.borderTopLeftRadius, cardStyle.borderTopLeftRadius, '工具栏左上圆角必须等于卡片圆角')
+    assertEqual(toolbarStyle.borderTopRightRadius, cardStyle.borderTopRightRadius, '工具栏右上圆角必须等于卡片圆角')
     assertEqual(composerInput.style.display, '', '不得 display:none 编辑器')
     assertEqual(composerInput.getAttribute('contenteditable'), 'true', '不得改 contenteditable')
     assertEqual(editor.style.top, '', '不得改编辑器定位')
@@ -790,13 +821,22 @@ function boot() {
     var previewRect = node.getBoundingClientRect()
     observed.previewHeight = previewRect.height
     var editorRect = editor.getBoundingClientRect()
+    var inputRect = composerInput.getBoundingClientRect()
     var sendRect = sendButton.getBoundingClientRect()
-    assert(Math.abs(previewRect.top - editorRect.top) <= 1.5, '预览顶部必须与编辑器顶部对齐')
-    assert(Math.abs(previewRect.height - editorRect.height) <= 1.5, '预览高度必须等于编辑器盒子（让位区 + 正文）')
+    var headNode = node.querySelector('[data-dsh-md-preview-head]')
+    var headRect = headNode.getBoundingClientRect()
+    assert(Math.abs(previewRect.top - inputRect.top) <= 1.5, '预览顶部必须与正文顶部对齐（附件可见、只盖正文）')
+    assert(Math.abs(previewRect.bottom - editorRect.bottom) <= 1.5, '预览底部必须与编辑器盒子底部对齐（不压发送按钮）')
     assertEqual(rectsOverlap(previewRect, sendRect), false, '预览不得压住发送按钮')
+    // 头部切换行在面板上方的让位区里：不占正文高度
+    assert(headNode.getAttribute('data-dsh-md-preview-head-floating') === '1', '头部必须浮动到让位区')
+    assert(Math.abs(headRect.bottom - previewRect.top) <= 1.5, '浮动头部底部必须紧贴面板顶部')
+    assert(Math.abs(headRect.top - editorRect.top) <= 1.5, '浮动头部必须落在让位区（编辑器盒子顶部）')
+    assert(headRect.height <= Math.abs(inputRect.top - editorRect.top) + 1.5, '头部高度不得大于让位区')
 
     var body = node.querySelector('[data-dsh-md-preview-body]')
     assert(body !== null, '缺少预览正文')
+    assert(Math.abs(body.getBoundingClientRect().height - previewRect.height) <= 7, '正文应占满面板（头部不占正文高度）')
     var selectors = ['h1', 'ul li', 'table th', 'pre', 'a[href="https://example.com"]', 'details', 'summary', 'kbd', 'code']
     for (var index = 0; index < selectors.length; index++) {
       assert(body.querySelector(selectors[index]) !== null, '预览缺少元素 ' + selectors[index])
@@ -822,18 +862,92 @@ function boot() {
     var headRect = node.querySelector('[data-dsh-md-preview-head]').getBoundingClientRect()
     var bodyRect = node.querySelector('[data-dsh-md-preview-body]').getBoundingClientRect()
     var editorRect = editor.getBoundingClientRect()
+    var inputRect = composerInput.getBoundingClientRect()
     var sendRect = sendButton.getBoundingClientRect()
     observed.shortPreviewHeight = panelRect.height
     observed.shortBodyHeight = bodyRect.height
-    assert(panelRect.height >= headRect.height + 22, '面板高度必须容得下头部 + 一行正文: panel=' + panelRect.height + ' head=' + headRect.height)
+    assert(panelRect.height >= 22, '面板高度必须至少容纳一行正文: panel=' + panelRect.height)
     assert(bodyRect.height >= 20, '正文区域必须可见（不是被头部吃光）: ' + bodyRect.height)
-    assert(bodyRect.top >= headRect.bottom - 1, '正文必须在头部下方')
+    assert(bodyRect.top >= panelRect.top - 1, '正文必须在面板内、从面板顶部开始')
+    assert(headRect.bottom <= panelRect.top + 1, '切换行必须在正文上方（让位区里），不占正文高度')
+    assert(Math.abs(panelRect.top - inputRect.top) <= 1.5, '单行草稿面板顶部必须对齐正文顶部')
     assert(Math.abs(panelRect.bottom - editorRect.bottom) <= 1.5, '面板底部不得越过编辑器盒子: ' + panelRect.bottom + ' vs ' + editorRect.bottom)
     assertEqual(rectsOverlap(panelRect, sendRect), false, '面板不得压住发送按钮')
     assert(bodyRect.top + bodyRect.height <= panelRect.bottom + 1, 'body 不得溢出面板')
     assert(node.textContent.indexOf('粗体') >= 0, '单行草稿的预览内容必须可读')
     // 恢复长草稿的 Preview 状态，供后续样式/往返用例使用
     syncDraft(SAMPLE)
+    flushAll()
+  })
+
+  check('附件占位：工具栏固定在卡片顶部、附件在工具栏下方、正文不被遮挡，Preview 只盖正文', function () {
+    // 前置：Write 模式
+    if (toolbarNode() === null) {
+      var back = modeButton('panel', 'write')
+      assert(back !== null, '前置：缺少切回 Write 的入口')
+      back.click()
+      flushAll()
+    }
+    syncDraft('一行**粗体**草稿')
+    flushAll()
+    attachmentsRail.hidden = false
+    // 附件出现会改变卡片布局：切一次 Preview 再回来，触发工具栏重新测量（等价于真实 ResizeObserver 回调）
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    modeButton('panel', 'write').click()
+    flushAll()
+
+    var toolbar = toolbarNode()
+    assert(toolbar !== null, 'Write 模式工具栏必须可见')
+    var toolbarRect = toolbar.getBoundingClientRect()
+    var railRect = attachmentsRail.getBoundingClientRect()
+    var railPadding = parseFloat(window.getComputedStyle(attachmentsRail).paddingTop)
+    var editorRect = editor.getBoundingClientRect()
+    var inputRect = composerInput.getBoundingClientRect()
+    var sendRect = sendButton.getBoundingClientRect()
+    observed.attachmentBand = railPadding
+    assert(railPadding >= 30, '附件条必须获得让位 padding: ' + railPadding)
+    assert(Math.abs(toolbarRect.top - railRect.top) <= 1.5, '工具栏必须固定在卡片内容顶部（不随附件下移）: ' + toolbarRect.top + ' vs ' + railRect.top)
+    assert(toolbarRect.bottom <= railRect.top + railPadding + 1, '工具栏底部不得进入附件内容区')
+    assert(Math.abs(railPadding - (2 + toolbarRect.height + 6)) <= 1.5, '附件条让位必须等于工具栏高度 + 间距（含 rail 自身 2px padding）: ' + railPadding)
+    assertEqual(editor.style.paddingTop, '', '有附件时让位 padding 必须移到附件条上（滚动盒不再加）')
+    assert(railRect.bottom <= editorRect.top + 1, '附件条必须在正文上方: ' + railRect.bottom + ' vs ' + editorRect.top)
+    assert(inputRect.top >= railRect.bottom - 1, '正文不得被附件条覆盖')
+
+    // Preview：面板只盖正文，附件仍然可见，切换行回到顶部让位区
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    var node = previewNode()
+    assert(node !== null, 'Preview 模式必须渲染预览面板')
+    var panelRect = node.getBoundingClientRect()
+    var headRect = node.querySelector('[data-dsh-md-preview-head]').getBoundingClientRect()
+    var bodyRect = node.querySelector('[data-dsh-md-preview-body]').getBoundingClientRect()
+    var previewInputRect = composerInput.getBoundingClientRect()
+    var previewEditorRect = editor.getBoundingClientRect()
+    var previewSendRect = sendButton.getBoundingClientRect()
+    observed.attachmentPanelTop = panelRect.top
+    assert(panelRect.top >= railRect.bottom - 1, '预览面板不得盖住附件: ' + panelRect.top + ' vs ' + railRect.bottom)
+    assert(Math.abs(panelRect.top - previewInputRect.top) <= 1.5, '面板顶部必须对齐正文顶部')
+    assert(Math.abs(panelRect.bottom - previewEditorRect.bottom) <= 1.5, '面板底部不得越过编辑器盒子')
+    assertEqual(rectsOverlap(panelRect, previewSendRect), false, '面板不得压住发送按钮')
+    assert(bodyRect.height >= 20, '正文至少保留一行可读: ' + bodyRect.height)
+    assert(headRect.bottom <= panelRect.top + 1, '切换行必须在正文上方（让位区里）')
+    assert(headRect.top <= railRect.top + 1, '切换行必须在附件上方（卡片顶部让位区）: ' + headRect.top + ' vs ' + railRect.top)
+
+    // 恢复：切回 Write、隐藏附件，并再同步一次让 padding 回到滚动盒
+    modeButton('panel', 'write').click()
+    flushAll()
+    attachmentsRail.hidden = true
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    modeButton('panel', 'write').click()
+    flushAll()
+    assertEqual(attachmentsRail.style.paddingTop, '', '隐藏附件后必须按快照还原附件条 padding')
+    assertEqual(editor.style.paddingTop, expectedPadding(), '没有附件时让位必须回到滚动盒')
+    // 恢复长草稿的 Preview 状态，供后续样式/往返用例使用
+    syncDraft(SAMPLE)
+    flushAll()
+    modeButton('toolbar', 'preview').click()
     flushAll()
   })
 
@@ -984,6 +1098,8 @@ function boot() {
     previewHeight: observed.previewHeight,
     shortPreviewHeight: observed.shortPreviewHeight,
     shortBodyHeight: observed.shortBodyHeight,
+    attachmentBand: observed.attachmentBand,
+    attachmentPanelTop: observed.attachmentPanelTop,
   })
   output.removeAttribute('hidden')
 }
