@@ -763,7 +763,11 @@
         assertEqual(JSON.stringify(afterRows[index]), JSON.stringify(beforeRows[index]), '行容器布局被插件改动 #' + index)
       }
       var styleText = document.querySelector('style[data-plugin="dsh-markdown-session"]').textContent
-      assertEqual(styleText.indexOf('justify-content'), -1, '样式里仍向行容器注入 justify-content')
+      // 只约束「命中行容器」的规则：插件自己的 composer 工具栏允许有自己的 flex 布局。
+      var rowStyleRules = styleText.split('\n').filter(function (line) { return line.indexOf('[data-chat-flow-kind=') >= 0 })
+      for (var rowIndex = 0; rowIndex < rowStyleRules.length; rowIndex++) {
+        assertEqual(rowStyleRules[rowIndex].indexOf('justify-content'), -1, '样式里仍向行容器注入 justify-content: ' + rowStyleRules[rowIndex])
+      }
       // 右/左对齐来自上游结构（用户行块级满宽 + align-items:flex-end；助手根在 .body 内左起）。
       var bubbleRect = bubble.getBoundingClientRect()
       var userRowRect = userFlow.getBoundingClientRect()

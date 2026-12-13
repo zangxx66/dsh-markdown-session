@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>dsh-markdown-session — composer Write / Preview 夹具</title>
+<title>dsh-markdown-session — composer 格式工具栏 / Write / Preview 夹具</title>
 <style>
   /* 只复刻被断言的主题变量（值取自 DSH ui-theme design-platform.css）与 composer 的
      关键几何（card / overlay 锚点 / 编辑器滚动盒 / 工具行），语义锚点与上游一致。
@@ -109,7 +109,7 @@
 </head>
 <body>
 <div class="stage">
-  <div class="stage-hint">夹具：复刻 composer 结构（data-composer-card / data-composer-overlay / data-input-scroll / data-composer-input），跑真实 client.js。</div>
+  <div class="stage-hint">夹具：复刻 composer 结构（data-composer-card / data-composer-overlay / data-input-scroll / data-composer-input），跑真实 client.js；工具栏与预览面板都挂在 overlay 槽。</div>
   <div class="seat" data-composer-seat>
     <div class="card" id="composer-card" data-composer-card>
       <div class="overlay-anchor" data-composer-overlay>

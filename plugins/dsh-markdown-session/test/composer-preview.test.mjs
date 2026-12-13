@@ -39,23 +39,12 @@ function sameDeps(left, right) {
 /**
  * 最小 React 运行时：createElement + 6 个 Hook + flush 循环（最多 20 轮防死循环）。
  * 组件里拿到的 `React` 就是这个对象，因此 hook 状态与组件渲染完全一致。
+ * Hook 状态按**每个 mount 实例**独立保存（工具栏与预览面板可以同时挂载、各自重渲染，
+ * 与宿主把两个 overlay 槽入口渲染成两棵子树一致）。
  * @param options.card - 合成 ref 节点 closest('[data-composer-card]') 的返回值
  */
 function createHookRuntime(options = {}) {
-  const hooks = {
-    states: new Map(),
-    refs: new Map(),
-    memos: new Map(),
-    stores: new Map(),
-    subscriptions: [],
-  }
-  let cursor = 0
-  let component = null
-  let props = null
-  let tree = null
-  let previousEffects = []
-  let mounted = false
-  let dirty = false
+  let current = null
   let renders = 0
   const card = options.card === undefined ? null : options.card
 
@@ -104,35 +93,42 @@ function createHookRuntime(options = {}) {
       return { type, props: out }
     },
     useRef(value) {
-      const index = cursor++
+      const hooks = current
+      const index = hooks.cursor++
       if (!hooks.refs.has(index)) hooks.refs.set(index, { current: value })
       return hooks.refs.get(index)
     },
     useState(initialValue) {
-      const index = cursor++
+      const hooks = current
+      const index = hooks.cursor++
       if (!hooks.states.has(index)) {
         hooks.states.set(index, typeof initialValue === 'function' ? initialValue() : initialValue)
       }
-      const setValue = (next) => {
-        const value = typeof next === 'function' ? next(hooks.states.get(index)) : next
-        if (Object.is(value, hooks.states.get(index))) return
-        hooks.states.set(index, value)
-        dirty = true
+      // setState 身份跨渲染稳定（与 React 一致），否则把 setState 写进 effect deps 的组件每次渲染都会重跑 effect。
+      if (!hooks.setters.has(index)) {
+        hooks.setters.set(index, (next) => {
+          const value = typeof next === 'function' ? next(hooks.states.get(index)) : next
+          if (Object.is(value, hooks.states.get(index))) return
+          hooks.states.set(index, value)
+          hooks.flush()
+        })
       }
-      return [hooks.states.get(index), setValue]
+      return [hooks.states.get(index), hooks.setters.get(index)]
     },
     useMemo(factory, deps) {
-      const index = cursor++
+      const hooks = current
+      const index = hooks.cursor++
       const stored = hooks.memos.get(index)
       if (stored !== undefined && sameDeps(stored.deps, deps)) return stored.value
       const value = factory()
       hooks.memos.set(index, { value, deps })
       return value
     },
-    useEffect(fn, deps) { registerEffect('effect', fn, deps) },
-    useLayoutEffect(fn, deps) { registerEffect('layout', fn, deps) },
+    useEffect(fn, deps) { current.effects.push({ fn, deps }) },
+    useLayoutEffect(fn, deps) { current.effects.push({ fn, deps }) },
     useSyncExternalStore(subscribe, getSnapshot) {
-      const index = cursor++
+      const hooks = current
+      const index = hooks.cursor++
       const value = getSnapshot()
       if (!hooks.stores.has(index)) {
         hooks.stores.set(index, { subscribe })
@@ -142,73 +138,94 @@ function createHookRuntime(options = {}) {
     },
   }
 
-  let currentEffects = []
-
-  function registerEffect(kind, fn, deps) {
-    currentEffects.push({ kind, fn, deps })
-  }
-
-  function runEffects(nextEffects) {
-    for (let index = 0; index < nextEffects.length; index++) {
-      const next = nextEffects[index]
-      const previous = previousEffects[index]
-      if (previous !== undefined && sameDeps(previous.deps, next.deps)) {
-        next.cleanup = previous.cleanup
-        continue
-      }
-      if (previous !== undefined && typeof previous.cleanup === 'function') previous.cleanup()
-      const cleanup = next.fn()
-      next.cleanup = typeof cleanup === 'function' ? cleanup : undefined
-    }
-    previousEffects = nextEffects
-  }
-
-  function installSubscriptions() {
-    if (hooks.subscriptions.length === 0) return
-    const pending = hooks.subscriptions
-    hooks.subscriptions = []
-    for (const entry of pending) {
-      entry.unsubscribe = entry.subscribe(() => {
-        dirty = true
-        flush()
-      })
-    }
-  }
-
-  function flush() {
-    if (!mounted) return tree
-    for (let round = 0; round < 20; round++) {
-      renders += 1
-      cursor = 0
-      currentEffects = []
-      dirty = false
-      tree = renderTree(component(props))
-      assignRefs(tree)
-      runEffects(currentEffects)
-      installSubscriptions()
-      if (!dirty) return tree
-    }
-    throw new Error('重渲染次数超限（疑似 useLayoutEffect 死循环）')
-  }
-
   return {
     React,
     get renders() { return renders },
     mount(nextComponent, nextProps) {
-      component = nextComponent
-      props = nextProps
-      mounted = true
-      tree = flush()
+      const hooks = {
+        cursor: 0,
+        states: new Map(),
+        setters: new Map(),
+        refs: new Map(),
+        memos: new Map(),
+        stores: new Map(),
+        subscriptions: [],
+        effects: [],
+        previousEffects: [],
+        rendering: false,
+        pending: false,
+        active: true,
+        tree: null,
+      }
+
+      function runEffects() {
+        const nextEffects = hooks.effects
+        for (let index = 0; index < nextEffects.length; index++) {
+          const next = nextEffects[index]
+          const previous = hooks.previousEffects[index]
+          if (previous !== undefined && sameDeps(previous.deps, next.deps)) {
+            next.cleanup = previous.cleanup
+            continue
+          }
+          if (previous !== undefined && typeof previous.cleanup === 'function') previous.cleanup()
+          const cleanup = next.fn()
+          next.cleanup = typeof cleanup === 'function' ? cleanup : undefined
+        }
+        hooks.previousEffects = nextEffects
+      }
+
+      function installSubscriptions() {
+        if (hooks.subscriptions.length === 0) return
+        const pending = hooks.subscriptions
+        hooks.subscriptions = []
+        for (const entry of pending) {
+          entry.unsubscribe = entry.subscribe(() => { flush() })
+        }
+      }
+
+      function flush() {
+        if (!hooks.active) return hooks.tree
+        if (hooks.rendering) {
+          hooks.pending = true
+          return hooks.tree
+        }
+        hooks.rendering = true
+        try {
+          for (let round = 0; round < 20; round++) {
+            renders += 1
+            hooks.pending = false
+            hooks.cursor = 0
+            hooks.effects = []
+            current = hooks
+            hooks.tree = renderTree(nextComponent(nextProps))
+            assignRefs(hooks.tree)
+            runEffects()
+            installSubscriptions()
+            if (!hooks.pending) return hooks.tree
+          }
+          throw new Error('重渲染次数超限（疑似 useLayoutEffect 死循环）')
+        } finally {
+          current = null
+          hooks.rendering = false
+        }
+      }
+
+      hooks.flush = flush
+      flush()
       return {
-        get tree() { return tree },
+        get tree() { return hooks.tree },
         get renders() { return renders },
-        flush() { return flush() },
+        flush,
         unmount() {
-          mounted = false
-          for (const entry of previousEffects) {
+          hooks.active = false
+          for (const entry of hooks.previousEffects) {
             if (typeof entry.cleanup === 'function') entry.cleanup()
           }
-          previousEffects = []
+          hooks.previousEffects = []
+          for (const entry of hooks.subscriptions) {
+            if (typeof entry.unsubscribe === 'function') entry.unsubscribe()
+          }
+          hooks.subscriptions = []
         },
       }
     },
@@ -280,11 +297,24 @@ class FakeMutationObserver {
 }
 
 /** composer 卡片 + 编辑器盒子的最小 DOM 替身（只实现测量用到的两个方法）。 */
-function createFakeCard(editorBox, cardBox) {
+function createFakeStyle(initial = {}) {
+  const values = new Map(Object.entries(initial))
+  const style = {
+    getPropertyValue(name) { return values.has(name) ? values.get(name) : '' },
+    getPropertyPriority() { return '' },
+    setProperty(name, value) { values.set(name, String(value)); style[name] = String(value) },
+    removeProperty(name) { values.delete(name); style[name] = '' },
+  }
+  for (const [name, value] of values) style[name] = value
+  return style
+}
+
+function createFakeCard(editorBox, cardBox, options = {}) {
   const editor = {
     nodeType: 1,
     getBoundingClientRect: () => editorBox,
     querySelectorAll: () => [],
+    style: createFakeStyle(options.paddingTop === undefined ? {} : { 'padding-top': options.paddingTop }),
   }
   const card = {
     nodeType: 1,
@@ -313,6 +343,7 @@ function createHarness(options = {}) {
   const runtime = createHookRuntime({ card: options.card === undefined ? null : options.card })
   const purifier = options.purifier === undefined ? createFakePurifier() : options.purifier
   const opened = []
+  const focusCalls = []
   const session = createMarkdownSession({
     React: runtime.React,
     marked,
@@ -329,7 +360,6 @@ function createHarness(options = {}) {
     clearTimeout: () => {},
   })
 
-  const focusCalls = []
   const ctx = {
     sessions: {
       scope(sessionId) {
@@ -357,10 +387,12 @@ function createHarness(options = {}) {
   const registrations = []
   session.apply(ctx)
 
-  const toggleEntry = registrations.find((item) => item.name === 'conversation.input.right')
-  const panelEntry = registrations.find((item) => item.name === 'conversation.input.overlay')
-  assert.ok(toggleEntry !== undefined, 'apply 必须注册切换控件')
+  const toolbarEntry = registrations.find((item) => item.options.id === 'markdown-format-toolbar')
+  const panelEntry = registrations.find((item) => item.options.id === 'markdown-preview')
+  const legacyEntry = registrations.find((item) => item.name === 'conversation.input.right')
+  assert.ok(toolbarEntry !== undefined, 'apply 必须注册格式工具栏')
   assert.ok(panelEntry !== undefined, 'apply 必须注册预览面板')
+  assert.equal(legacyEntry, undefined, '底部工具行不得再注册独立切换控件')
 
   return {
     session,
@@ -370,22 +402,60 @@ function createHarness(options = {}) {
     purifier,
     opened,
     focusCalls,
-    toggleComponent: toggleEntry.component,
+    toolbarEntry,
+    panelEntry,
+    toolbarComponent: toolbarEntry.component,
     panelComponent: panelEntry.component,
     registrations,
   }
+}
+
+/** 宿主草稿通道的多行替身：captureInsertion 记选区，insertText 按 span 替换并折叠光标。 */
+function createFakeInputChannel(initial = {}) {
+  const state = {
+    draft: typeof initial.draft === 'string' ? initial.draft : '',
+    start: initial.start === undefined ? 0 : initial.start,
+    end: initial.end === undefined ? initial.start : initial.end,
+    rev: 1,
+    calls: [],
+    failNext: false,
+  }
+  if (state.end === undefined) state.end = state.start
+  const actions = {
+    captureInsertion() {
+      return { start: state.start, end: state.end, draftRev: state.rev }
+    },
+    insertText(text, span) {
+      state.calls.push({ text, span: { start: span.start, end: span.end } })
+      if (state.failNext || span.draftRev !== state.rev) {
+        state.failNext = false
+        return false
+      }
+      state.draft = state.draft.slice(0, span.start) + text + state.draft.slice(span.end)
+      state.rev += 1
+      state.start = span.start + text.length
+      state.end = state.start
+      return true
+    },
+    setDraft() {},
+    submit() {},
+  }
+  return { state, actions }
 }
 
 /** 组装组件标准 props（与宿主 renderer 传给会话槽的一致）。 */
 function standardProps(overrides = {}) {
   const inputState = overrides.input === undefined ? { draft: '', phase: 'plain' } : overrides.input
   const sessionState = overrides.session === undefined ? { removed: false } : overrides.session
+  const channel = overrides.channel === undefined
+    ? createFakeInputChannel({ draft: inputState.draft })
+    : overrides.channel
   return Object.assign({
     sessionId: 'sess-1',
     useInput: (selector) => (typeof selector === 'function' ? selector(inputState) : inputState),
     useSession: (selector) => (typeof selector === 'function' ? selector(sessionState) : sessionState),
     useAccess: () => (overrides.canPrompt === undefined ? true : overrides.canPrompt),
-    inputActions: { setDraft() {}, submit() {} },
+    inputActions: channel.actions,
   }, overrides.props)
 }
 
@@ -562,7 +632,7 @@ test('observeComposerResize 的 dispose 摘掉全部监听', () => {
 /* apply：槽注册与降级                                                 */
 /* ------------------------------------------------------------------ */
 
-test('apply 把切换控件与预览面板注册进正确的槽（id/order 固定），卸载完全可逆', () => {
+test('apply 把格式工具栏与预览面板注册进 overlay 槽（id/order 固定），底部不再有独立切换控件', () => {
   const document = createFakeDocument()
   const runtime = createHookRuntime()
   const session = createMarkdownSession({
@@ -597,21 +667,26 @@ test('apply 把切换控件与预览面板注册进正确的槽（id/order 固�
   }
   const dispose = session.apply(ctx)
 
-  const toggle = registrations.find((item) => item.options.name === 'conversation.input.right')
-  const panel = registrations.find((item) => item.options.name === 'conversation.input.overlay')
-  assert.ok(toggle, '缺少 conversation.input.right 注册')
-  assert.ok(panel, '缺少 conversation.input.overlay 注册')
-  assert.equal(toggle.options.id, 'markdown-write-preview')
-  assert.equal(toggle.options.order, 997)
+  const toolbar = registrations.find((item) => item.options.id === 'markdown-format-toolbar')
+  const panel = registrations.find((item) => item.options.id === 'markdown-preview')
+  const legacy = registrations.find((item) => item.options.name === 'conversation.input.right')
+  assert.ok(toolbar, '缺少格式工具栏注册')
+  assert.ok(panel, '缺少预览面板注册')
+  assert.equal(legacy, undefined, '底部工具行不得再注册独立切换控件')
+  assert.equal(toolbar.options.name, 'conversation.input.overlay')
+  assert.equal(toolbar.options.order, 996)
   assert.equal(panel.options.id, 'markdown-preview')
+  assert.equal(panel.options.name, 'conversation.input.overlay')
   assert.equal(panel.options.order, 997)
-  assert.notEqual(toggle.options.id, panel.options.id, '两个槽入口必须是不同 id')
-  assert.equal(typeof toggle.component, 'function')
+  assert.notEqual(toolbar.options.id, panel.options.id, '两个槽入口必须是不同 id')
+  assert.equal(typeof toolbar.component, 'function')
   assert.equal(typeof panel.component, 'function')
   // 用户消息渲染器仍然注册（不被这次扩展挤掉）
   assert.ok(registrations.some((item) => item.options.name === 'conversation.user.text.node'))
-  assert.deepEqual(injected.filter((name) => name === 'conversation.input.right'), ['conversation.input.right'])
-  assert.deepEqual(injected.filter((name) => name === 'conversation.input.overlay'), ['conversation.input.overlay'])
+  // overlay 槽被注入两次（工具栏 + 预览面板），right 槽不再被注入
+  assert.deepEqual(injected.filter((name) => name === 'conversation.input.right'), [])
+  const overlayInjects = injected.filter((name) => name === 'conversation.input.overlay')
+  assert.equal(overlayInjects.length, 2, 'overlay 槽必须注入两次（工具栏 + 预览面板）')
 
   dispose()
   assert.equal(registrations.length, 0, '卸载后槽注册全部撤销')
@@ -650,118 +725,355 @@ test('槽注册抛错时静默降级：不抛异常、用户消息渲染器照�
   assert.equal(typeof dispose, 'function')
   dispose()
   assert.equal(warningCount.length, 1, '同一原因只 warn 一次（去重）')
-  assert.ok(warningCount[0].includes('conversation.input.right'))
+  assert.ok(warningCount[0].includes('conversation.input.overlay'))
 })
 
 /* ------------------------------------------------------------------ */
-/* 切换控件                                                            */
+/* 格式工具栏                                                            */
 /* ------------------------------------------------------------------ */
 
-test('切换控件：默认 Write 高亮，点 Preview → 模式切换且编辑器失焦', () => {
-  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
-  const harness = createHarness({ card: card })
+function toolButtons(tree) {
+  return findAll(tree, (node) => node.props !== undefined && typeof node.props['data-dsh-md-tool'] === 'string')
+}
+
+function findTool(tree, action) {
+  return toolButtons(tree).find((node) => node.props['data-dsh-md-tool'] === action) || null
+}
+
+/**
+ * 装一个「输入状态 + 宿主草稿通道」联动的工具栏。
+ * 点按钮后把通道的新草稿写回 useInput 快照并重渲染（模拟宿主发布状态）。
+ */
+function mountToolbar(harness, options = {}) {
+  const channel = createFakeInputChannel({
+    draft: options.draft === undefined ? '' : options.draft,
+    start: options.start === undefined ? 0 : options.start,
+    end: options.end === undefined ? options.start : options.end,
+  })
+  const inputState = {
+    draft: channel.state.draft,
+    phase: options.phase === undefined ? 'plain' : options.phase,
+    occurrences: options.occurrences === undefined ? [] : options.occurrences,
+  }
+  const props = standardProps(Object.assign({
+    input: inputState,
+    session: options.session === undefined ? { removed: false } : options.session,
+    canPrompt: options.canPrompt,
+    channel,
+  }, options.props === undefined ? {} : { props: options.props }))
+  const view = harness.runtime.mount(harness.toolbarComponent, props)
+  const api = {
+    channel,
+    inputState,
+    props,
+    view,
+    get draft() { return channel.state.draft },
+    click(action) {
+      const button = findTool(view.tree, action)
+      assert.ok(button !== null, '缺少格式按钮: ' + action)
+      button.props.onClick({})
+      inputState.draft = channel.state.draft
+      view.flush()
+      return button
+    },
+    sync() {
+      inputState.draft = channel.state.draft
+      view.flush()
+    },
+  }
+  return api
+}
+
+test('格式工具栏：9 个格式按钮 + 右侧 Write/Preview 切换，aria-label / title / 键盘可达', () => {
+  const { card, editor } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+  const toolbar = mountToolbar(harness)
+
+  const root = findElement(toolbar.view.tree, (node) => node.props !== undefined && node.props['data-dsh-md-toolbar'] !== undefined)
+  assert.ok(root, '必须渲染格式工具栏')
+  assert.equal(root.props.role, 'toolbar')
+  assert.equal(typeof root.props['aria-label'], 'string')
+  assert.ok(root.props['aria-label'].length > 0)
+  assert.equal(harness.session.modeRegistry.for('sess-1').getHost(), card, '工具栏必须把本卡片句柄交给预览面板')
+
+  const buttons = toolButtons(toolbar.view.tree)
+  assert.deepEqual(buttons.map((node) => node.props['data-dsh-md-tool']), harness.session.TOOL_ACTIONS)
+  assert.deepEqual(harness.session.TOOL_ACTIONS, ['heading', 'bold', 'italic', 'code', 'quote', 'link', 'unordered', 'ordered', 'task'])
+  for (const button of buttons) {
+    assert.equal(button.type, 'button', '格式按钮必须是 type=button，绝不提交表单')
+    assert.equal(button.props.disabled, false, '草稿通道可用时按钮必须可点: ' + button.props['data-dsh-md-tool'])
+    assert.equal(button.props.tabIndex === undefined, true, '按钮必须保持原生 Tab 可达（不设负 tabIndex）')
+    assert.equal(typeof button.props.title, 'string')
+    assert.ok(button.props.title.length > 0, '每个按钮必须有 tooltip: ' + button.props['data-dsh-md-tool'])
+    assert.equal(typeof button.props['aria-label'], 'string')
+    assert.ok(button.props['aria-label'].length > 0, '每个按钮必须有 aria-label: ' + button.props['data-dsh-md-tool'])
+    const icon = findElement(button, (node) => node.type === 'svg')
+    assert.ok(icon !== null, '每个按钮必须有内联 SVG 图标: ' + button.props['data-dsh-md-tool'])
+    assert.equal(icon.props['aria-hidden'], 'true', '图标必须 aria-hidden（避免和 aria-label 重复朗读）')
+  }
+  assert.ok(findElement(toolbar.view.tree, (node) => node.props !== undefined && node.props['data-dsh-md-tool-sep'] !== undefined), '链接组之后必须有竖线分组')
+
+  const tabs = modeButtons(toolbar.view.tree)
+  assert.equal(tabs.length, 2, '右侧必须是 Write / Preview 两个入口')
+  assert.deepEqual(tabs.map((item) => item.props['data-dsh-md-mode']), ['write', 'preview'])
+  assert.deepEqual(tabs.map((item) => item.props.children[0]), ['Write', 'Preview'])
+  assert.equal(tabs[0].props['aria-pressed'], 'true', '默认高亮 Write')
+  assert.equal(tabs[1].props['aria-pressed'], 'false')
+  for (const tab of tabs) assert.equal(tab.type, 'button', '切换入口必须是 type=button')
+
+  // 让位：编辑器 padding-top = 工具栏高度（替身量不到高度 → 兜底 30）+ 间距 6
+  const expected = (harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX) + 'px'
+  assert.equal(editor.style.getPropertyValue('padding-top'), expected, '必须按快照给编辑器加上让位 padding')
+  toolbar.view.unmount()
+  assert.equal(editor.style.getPropertyValue('padding-top'), '', '卸载必须按快照还原内联 padding')
+})
+
+test('格式工具栏：点 Preview → 工具栏隐藏、面板头部保留切换；点 Write → 工具栏恢复并重新让位', () => {
+  const { card, editor } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
   let blurred = 0
   harness.document.activeElement = {
     closest: (selector) => (selector === '[data-composer-input]' ? {} : null),
     blur: () => { blurred += 1 },
   }
-  const view = harness.runtime.mount(harness.toggleComponent, standardProps())
+  const toolbar = mountToolbar(harness)
+  const panel = harness.runtime.mount(harness.panelComponent, toolbar.props)
+  assert.equal(panel.tree, null, 'Write 模式下预览面板必须零 DOM')
+  assert.equal(editor.style.getPropertyValue('padding-top'), (harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX) + 'px')
 
-  const root = findElement(view.tree, (node) => node.props !== undefined && node.props['data-dsh-md-mode-switch'] !== undefined)
-  assert.ok(root, '必须渲染切换控件')
-  assert.equal(root.props.role, 'group')
-  assert.equal(harness.session.modeRegistry.for('sess-1').getHost(), card, '切换控件必须把本卡片句柄交给预览面板')
-  const buttons = modeButtons(view.tree)
-  assert.equal(buttons.length, 2, '必须是 Write / Preview 两个入口')
-  assert.deepEqual(buttons.map((item) => item.props['data-dsh-md-mode']), ['write', 'preview'])
-  assert.deepEqual(buttons.map((item) => item.props.children[0]), ['Write', 'Preview'])
-  assert.equal(buttons[0].props['aria-pressed'], 'true', '默认高亮 Write')
-  assert.equal(buttons[1].props['aria-pressed'], 'false')
-  for (const button of buttons) assert.equal(button.type, 'button', '必须是 type=button，绝不提交表单')
-
-  // 点 Preview
-  buttons[1].props.onClick({})
+  modeButtons(toolbar.view.tree)[1].props.onClick({})
+  toolbar.sync()
+  panel.flush()
   assert.equal(harness.session.modeRegistry.for('sess-1').getSnapshot(), 'preview')
   assert.equal(blurred, 1, '进入 Preview 必须让编辑器失焦')
+  assert.equal(toolbar.view.tree, null, 'Preview 模式下工具栏必须隐藏（零 DOM）')
+  assert.equal(editor.style.getPropertyValue('padding-top'), '', 'Preview 模式下必须还原编辑器 padding')
+  assert.ok(findElement(panel.tree, (node) => node.props !== undefined && node.props['data-dsh-md-preview'] !== undefined), 'Preview 模式必须渲染预览面板')
 
-  const after = modeButtons(view.tree)
-  assert.equal(after[0].props['aria-pressed'], 'false')
-  assert.equal(after[1].props['aria-pressed'], 'true', 'Preview 必须高亮')
-})
-
-test('切换控件：Preview → Write 走宿主 focus 通道恢复光标，草稿不被改写', () => {
-  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
-  const harness = createHarness({ card })
-  const draft = '原始**草稿**，逐字符保留\n第二行'
-  const setDraftCalls = []
-  const props = standardProps({ props: { inputActions: { setDraft: (text) => setDraftCalls.push(text), submit: () => {} } }, input: { draft, phase: 'plain' } })
-  const view = harness.runtime.mount(harness.toggleComponent, props)
-  const before = harness.session.modeRegistry.for('sess-1').getSnapshot()
-  assert.equal(before, 'write')
-
-  modeButtons(view.tree)[1].props.onClick({})
-  assert.equal(harness.session.modeRegistry.for('sess-1').getSnapshot(), 'preview')
-  modeButtons(view.tree)[0].props.onClick({})
+  const panelTabs = modeButtons(panel.tree)
+  assert.equal(panelTabs.length, 2, '预览面板头部必须保留 Write/Preview 切换（否则回不到 Write）')
+  assert.equal(panelTabs[1].props['aria-pressed'], 'true')
+  panelTabs[0].props.onClick({})
+  toolbar.sync()
+  panel.flush()
 
   assert.equal(harness.session.modeRegistry.for('sess-1').getSnapshot(), 'write')
-  assert.deepEqual(harness.focusCalls, ['scope:sess-1', 'focus:sess-1'], '退出时必须经 input.for(actx).focus()')
-  assert.deepEqual(setDraftCalls, [], '任何时刻都不得写回草稿')
-  const store = harness.session.modeRegistry.for('sess-1')
-  assert.equal(store.getSnapshot(), 'write')
-  assert.equal(props.useInput((state) => state.draft), draft, '草稿逐字符一致')
+  assert.deepEqual(harness.focusCalls, ['scope:sess-1', 'focus:sess-1'], '切回 Write 必须经 input.for(actx).focus()')
+  assert.equal(panel.tree, null, '切回 Write 后预览面板必须消失')
+  assert.ok(findElement(toolbar.view.tree, (node) => node.props !== undefined && node.props['data-dsh-md-toolbar'] !== undefined), '切回 Write 后工具栏必须恢复')
+  assert.equal(editor.style.getPropertyValue('padding-top'), (harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX) + 'px', '切回 Write 必须重新让位')
 })
 
-test('切换控件：点已激活的 Write 不改模式、只把光标送回 composer', () => {
+test('格式工具栏：点已激活的 Write 不改模式、只把光标送回 composer，且不写回草稿', () => {
   const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
   const harness = createHarness({ card })
-  const view = harness.runtime.mount(harness.toggleComponent, standardProps())
-  const buttons = modeButtons(view.tree)
+  const toolbar = mountToolbar(harness)
   const store = harness.session.modeRegistry.for('sess-1')
   let notified = 0
   store.subscribe(() => { notified += 1 })
-
-  buttons[0].props.onClick({})
+  const before = toolbar.draft
+  modeButtons(toolbar.view.tree)[0].props.onClick({})
   assert.equal(store.getSnapshot(), 'write')
   assert.equal(notified, 0, '同模式点击不应触发状态变更')
   assert.deepEqual(harness.focusCalls, ['scope:sess-1', 'focus:sess-1'])
+  assert.equal(toolbar.draft, before, '任何时刻都不得写回草稿')
 })
 
-test('切换控件门禁：无 prompt 权限 / 会话已移除 → 不渲染入口', () => {
-  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+test('格式工具栏门禁：无 prompt 权限 / 会话已移除 → 不渲染，也不改编辑器', () => {
+  const { card, editor } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
 
   const noAccess = createHarness({ card })
-  const viewA = noAccess.runtime.mount(noAccess.toggleComponent, standardProps({ canPrompt: false }))
+  const viewA = noAccess.runtime.mount(noAccess.toolbarComponent, standardProps({ canPrompt: false }))
   assert.equal(viewA.tree, null, '无 session/prompt 权限时必须完全不渲染')
+  assert.equal(editor.style.getPropertyValue('padding-top'), '', '门禁关闭时不得改编辑器样式')
 
   const removed = createHarness({ card })
-  const viewB = removed.runtime.mount(removed.toggleComponent, standardProps({ session: { removed: true } }))
+  const viewB = removed.runtime.mount(removed.toolbarComponent, standardProps({ session: { removed: true } }))
   assert.equal(viewB.tree, null, '会话被移除时必须完全不渲染')
 })
 
-test('切换控件门禁：提交中的 phase 禁用两个入口（不改变提交时机）', () => {
+test('格式工具栏门禁：提交中的 phase 禁用格式按钮与切换入口（不改变提交时机）', () => {
   const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
   const harness = createHarness({ card })
-  const view = harness.runtime.mount(harness.toggleComponent, standardProps({ input: { draft: 'x', phase: 'sending' } }))
-  const buttons = modeButtons(view.tree)
-  assert.equal(buttons.length, 2)
-  for (const button of buttons) assert.equal(button.props.disabled, true, '提交期间禁止切换模式')
-  assert.equal(buttons[0].props['aria-pressed'], 'true', '当前模式仍然可见')
+  const toolbar = mountToolbar(harness, { draft: 'x', phase: 'sending' })
+  for (const button of toolButtons(toolbar.view.tree)) assert.equal(button.props.disabled, true, '提交期间禁止格式化')
+  for (const tab of modeButtons(toolbar.view.tree)) assert.equal(tab.props.disabled, true, '提交期间禁止切换模式')
+  assert.equal(toolbar.draft, 'x', '禁用期间点按钮不得改草稿')
+  findTool(toolbar.view.tree, 'bold').props.onClick({})
+  assert.equal(toolbar.draft, 'x')
 })
 
-test('切换控件：找不到 composer 卡片时静默降级（零 DOM + 一条去重 warn）', () => {
+test('格式工具栏：找不到 composer 卡片时静默降级（零 DOM + 一条去重 warn）', () => {
   warned.length = 0
   const harness = createHarness({ card: null })
-  const view = harness.runtime.mount(harness.toggleComponent, standardProps())
+  const view = harness.runtime.mount(harness.toolbarComponent, standardProps())
   assert.equal(view.tree, null, '没有卡片就不能渲染任何入口')
   const dedup = warned.filter((message) => message.includes('composer 卡片'))
   assert.equal(dedup.length, 1, 'warn 必须去重')
 })
 
-test('切换控件：标准 props 缺失时直接不渲染（不调用 Hook、不抛错）', () => {
+test('格式工具栏：宿主没有 insertText 通道时降级为只读并只 warn 一次', () => {
+  warned.length = 0
+  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+  const props = standardProps({ props: { inputActions: { setDraft() {}, submit() {} } } })
+  const view = harness.runtime.mount(harness.toolbarComponent, props)
+  for (const button of toolButtons(view.tree)) assert.equal(button.props.disabled, true, '无通道时按钮必须禁用')
+  findTool(view.tree, 'bold').props.onClick({})
+  view.flush()
+  findTool(view.tree, 'italic').props.onClick({})
+  view.flush()
+  const dedup = warned.filter((message) => message.includes('insertText'))
+  assert.equal(dedup.length, 1, '同一原因只 warn 一次')
+})
+
+test('格式工具栏：标准 props 缺失时直接不渲染（不调用 Hook、不抛错）', () => {
   const harness = createHarness()
-  assert.equal(harness.toggleComponent({}), null)
+  assert.equal(harness.toolbarComponent({}), null)
   assert.equal(harness.panelComponent({}), null)
-  assert.equal(harness.toggleComponent(undefined), null)
+  assert.equal(harness.toolbarComponent(undefined), null)
+})
+
+/* ------------------------------------------------------------------ */
+/* 插入行为（走宿主正规草稿通道）                                        */
+/* ------------------------------------------------------------------ */
+
+test('插入：无选区时每个按钮在光标处写入对应 Markdown 语法（占位可见、不触发发送）', () => {
+  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+  const cases = [
+    { action: 'bold', expected: '前缀**粗体**', calls: 2 },
+    { action: 'italic', expected: '前缀*斜体*', calls: 2 },
+    { action: 'code', expected: '前缀`代码`', calls: 2 },
+    { action: 'link', expected: '前缀[文本](url)', calls: 2 },
+    { action: 'heading', expected: '# 前缀', calls: 1 },
+    { action: 'quote', expected: '> 前缀', calls: 1 },
+    { action: 'unordered', expected: '- 前缀', calls: 1 },
+    { action: 'ordered', expected: '1. 前缀', calls: 1 },
+    { action: 'task', expected: '- [ ] 前缀', calls: 1 },
+  ]
+  for (const item of cases) {
+    const toolbar = mountToolbar(harness, { draft: '前缀', start: 2, end: 2 })
+    toolbar.click(item.action)
+    assert.equal(toolbar.draft, item.expected, item.action + ' 的插入结果不对')
+    assert.equal(toolbar.channel.state.calls.length, item.calls, item.action + ' 必须只走 insertText（不 setDraft 回填）')
+    assert.equal(harness.focusCalls.filter((entry) => entry.indexOf('focus:') === 0).length >= 1, true, '插入成功后必须把键盘送回草稿')
+    toolbar.view.unmount()
+  }
+})
+
+test('插入：包裹类动作（粗体/斜体/行内代码）在有选区时包裹、再次点击取消（toggle）', () => {
+  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+  const draft = 'abc def'
+  const toolbar = mountToolbar(harness, { draft, start: 0, end: 3 })
+  toolbar.click('bold')
+  assert.equal(toolbar.draft, '**abc** def')
+
+  // 宿主里光标折叠在插入内容之后；重新选中被包裹的 abc 再点第二次 → 取消
+  toolbar.channel.state.start = 0
+  toolbar.channel.state.end = 7
+  toolbar.sync()
+  toolbar.click('bold')
+  assert.equal(toolbar.draft, 'abc def', '再次点击必须取消包裹（toggle）')
+
+  toolbar.channel.state.start = 0
+  toolbar.channel.state.end = 3
+  toolbar.sync()
+  toolbar.click('italic')
+  assert.equal(toolbar.draft, '*abc* def')
+
+  toolbar.channel.state.start = 0
+  toolbar.channel.state.end = 5
+  toolbar.sync()
+  toolbar.click('code')
+  assert.equal(toolbar.draft, '`*abc*` def')
+})
+
+test('插入：链接有选区生成 [选区](url)，无选区生成 [文本](url) 并可再次点击取消', () => {
+  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+  const toolbar = mountToolbar(harness, { draft: '看这里', start: 0, end: 3 })
+  toolbar.click('link')
+  assert.equal(toolbar.draft, '[看这里](url)')
+
+  const empty = mountToolbar(createHarness({ card: createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 }).card }), { draft: '', start: 0, end: 0 })
+  empty.click('link')
+  assert.equal(empty.draft, '[文本](url)')
+  // 光标在「文本」之后：再点一次取消链接
+  empty.channel.state.start = 3
+  empty.channel.state.end = 3
+  empty.sync()
+  empty.click('link')
+  assert.equal(empty.draft, '文本')
+})
+
+test('插入：引用/无序/有序/任务对选区各行加前缀，全带前缀时再次点击取消', () => {
+  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+  const expected = {
+    quote: '> 甲\n\n> 乙',
+    unordered: '- 甲\n\n- 乙',
+    ordered: '1. 甲\n\n1. 乙',
+    task: '- [ ] 甲\n\n- [ ] 乙',
+  }
+  for (const action of Object.keys(expected)) {
+    const toolbar = mountToolbar(harness, { draft: '甲\n\n乙', start: 0, end: 4 })
+    toolbar.click(action)
+    assert.equal(toolbar.draft, expected[action], action + ' 必须逐行加前缀（跳过空行）')
+    toolbar.channel.state.start = 0
+    toolbar.channel.state.end = toolbar.draft.length
+    toolbar.sync()
+    toolbar.click(action)
+    assert.equal(toolbar.draft, '甲\n\n乙', action + ' 再次点击必须去掉前缀（toggle）')
+  }
+})
+
+test('插入：标题按钮对当前行做 H1 → H2 → H3 → 无 循环，且不影响其他行', () => {
+  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+  const toolbar = mountToolbar(harness, { draft: '第一行\n目标行\n第三行', start: 4, end: 4 })
+  const lineAt = () => toolbar.draft.split('\n')[1]
+  toolbar.click('heading')
+  assert.equal(lineAt(), '# 目标行')
+  toolbar.click('heading')
+  assert.equal(lineAt(), '## 目标行')
+  toolbar.click('heading')
+  assert.equal(lineAt(), '### 目标行')
+  toolbar.click('heading')
+  assert.equal(lineAt(), '目标行')
+  assert.equal(toolbar.draft.split('\n')[0], '第一行')
+  assert.equal(toolbar.draft.split('\n')[2], '第三行')
+})
+
+test('插入：引用卡片在选区里时拒绝写入（不破坏引用），只 warn 一次且不抛异常', () => {
+  warned.length = 0
+  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+  const toolbar = mountToolbar(harness, {
+    draft: 'ab FILE cd',
+    start: 0,
+    end: 9,
+    occurrences: [{ offset: 3, length: 4, label: 'FILE', source: 'file', ref: 'x' }],
+  })
+  const before = toolbar.draft
+  toolbar.click('bold')
+  assert.equal(toolbar.draft, before, '含引用卡片的选区不得被替换')
+  const dedup = warned.filter((message) => message.includes('引用卡片'))
+  assert.equal(dedup.length, 1, 'warn 必须去重')
+})
+
+test('插入：宿主拒绝写入（revision 变化/提交锁定）→ 不改草稿、不重试、只 warn 一次', () => {
+  warned.length = 0
+  const { card } = createFakeCard({ top: 120, height: 80 }, { top: 100, height: 300 })
+  const harness = createHarness({ card })
+  const toolbar = mountToolbar(harness, { draft: '待加粗', start: 0, end: 3 })
+  toolbar.channel.state.failNext = true
+  toolbar.click('bold')
+  assert.equal(toolbar.draft, '待加粗')
+  assert.equal(toolbar.channel.state.calls.length, 1, '宿主拒绝后不得重试')
+  const dedup = warned.filter((message) => message.includes('宿主拒绝'))
+  assert.equal(dedup.length, 1, 'warn 必须去重')
 })
 
 /* ------------------------------------------------------------------ */

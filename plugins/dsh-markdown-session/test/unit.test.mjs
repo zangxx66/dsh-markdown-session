@@ -327,7 +327,7 @@ test('apply 注册 key=text 且 priority 低于上游 100、注入样式与根�
   assert.ok(style.textContent.includes('[data-message-bubble]'))
   assert.ok(style.textContent.includes('md-table-wide'))
 
-  // 用户消息渲染器 + 输入框 Write/Preview 的两个槽入口
+  // 用户消息渲染器 + 输入框扩展的两个 overlay 槽入口（格式工具栏 + 预览面板）
   assert.equal(ctx.registrations.length, 3)
   const { options, component } = ctx.registrations[0]
   assert.equal(options.name, 'conversation.user.text.node')
@@ -337,9 +337,11 @@ test('apply 注册 key=text 且 priority 低于上游 100、注入样式与根�
   assert.equal(typeof component, 'function')
   assert.deepEqual(ctx.injectedSlots, [
     'conversation.user.text.node',
-    'conversation.input.right',
+    'conversation.input.overlay',
     'conversation.input.overlay',
   ])
+  // 切换入口已并入工具栏右侧：底部工具行不得再有独立槽入口
+  assert.equal(ctx.injectedSlots.includes('conversation.input.right'), false)
 
   assert.equal(ctx.localeCalls.length, 1)
   assert.equal(ctx.localeCalls[0].ns, 'dsh-markdown-session')
@@ -396,7 +398,12 @@ test('气泡锚点是消息节点根：流式与历史 step 都有外壳，且�
   assert.ok(visualRule.includes(':not([data-chat-group-part="reasoning"])'), '视觉规则未排除 reasoning 分区行')
   assert.equal(css.includes(':has(:has'), false, '不得嵌套 :has（Chrome 会判整条非法）')
   // 行容器不是 flex 容器：不得对 [data-chat-flow-kind] 注入布局属性。
-  assert.equal(css.includes('justify-content'), false, '不得向行容器注入 justify-content')
+  // （插件自己的 composer 工具栏可以有自己的 justify-content，所以按「命中行容器的规则」检查。）
+  const rowRules = rules.filter((line) => line.includes('[data-chat-flow-kind='))
+  assert.ok(rowRules.length > 0, '找不到行容器相关规则')
+  for (const rowRule of rowRules) {
+    assert.equal(rowRule.includes('justify-content'), false, '不得向行容器注入 justify-content: ' + rowRule)
+  }
   assert.equal(/\[data-chat-flow-kind="(user|assistant-step)"\]\{/.test(css), false, '不得直接改行容器布局')
   // 后处理仍只看 settled（[data-text-interaction-source]）；表格美化不依赖内容状态，避免落定期行高突变。
   assert.equal(session.ASSISTANT_ROOT_SELECTOR, '[data-chat-flow-kind="assistant-step"] [data-text-interaction-source]', '后处理选择器必须只看 settled')
