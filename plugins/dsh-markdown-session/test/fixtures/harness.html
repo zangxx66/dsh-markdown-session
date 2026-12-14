@@ -84,6 +84,13 @@
   .tableScroll { max-width: 100%; overflow-x: auto; }
   .tableScroll table { width: max-content; max-width: max-content; }
   .tableScroll th, .tableScroll td { min-width: 120px; border: 1px solid var(--dsw-alias-border-l2); padding: 6px 10px; }
+  /* 上游 CodeBlock / CodeToolbar 的最小结构近似，用于 GitHub 观感断言（hash 类名不参与断言）。 */
+  .md-code-block { position: relative; margin: 16px 0; border-radius: 8px; background: var(--dsw-alias-markdown-code-block); }
+  .md-code-block .banner-wrap { position: sticky; top: 0; z-index: 6; background: var(--dsw-alias-bg-base); }
+  .md-code-block [data-code-block-banner] { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px; background: var(--dsw-alias-markdown-code-block); font-size: 11px; line-height: 18px; }
+  .md-code-block [data-code-block-banner] button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--dsw-alias-label-secondary); }
+  .md-code-block pre { margin: 0; padding: 16px; overflow-x: auto; background: var(--dsw-alias-markdown-code-block); }
+  .md-code-block pre code { background: none; border: 0; padding: 0; font-family: var(--ds-font-family-code); font-size: 0.875em; }
 </style>
 </head>
 <body>

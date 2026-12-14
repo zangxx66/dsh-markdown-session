@@ -1,11 +1,12 @@
 /**
- * dsh-markdown-session — 真实指针路径（CDP）验收。
+ * dsh-markdown-session — 代码块复制 · 真实鼠标/键盘（CDP）验收。
  *
- * 为什么需要这一层：合成 PointerEvent + button.click() 无法证明「真实鼠标能从代码
- * 中心走到几百 px 外的复制按钮」。这里用 Chrome DevTools Protocol 的
- * Input.dispatchMouseEvent 按真实步长（≥20 步、每步 16-28ms）移动指针，逐步断言
- * 按钮可见，最后真实鼠标按下/抬起完成复制；覆盖「代码后有正文」「行尾代码」
- * 与助手浮动按钮三种布局，并验证助手浮动按钮的键盘入口（Tab 聚焦 + Enter）。
+ * 2026-12-15 范围修订后只验证围栏代码块：
+ *   - 用户消息（插件包裹的 .dsh-md-copy-block）与助手消息（上游 CodeToolbar 改造成 GitHub 观感）
+ *     都只 hover 显形右上角一个复制图标；
+ *   - `Input.dispatchMouseEvent` 悬停代码块后按 ≥20 步、每步 16-28ms 移到图标并真实按下/抬起复制；
+ *   - 助手行内代码悬停不出现任何按钮/浮层；`Input.dispatchKeyEvent` 真实 Tab 聚焦复制按钮
+ *     （`:focus-visible` 显形）+ Enter 复制，用户/助手一致。
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -163,14 +164,21 @@ async function mouseClick(client, x, y) {
 
 const pointerInfo = (key) => 'window.__pointerInfo(' + JSON.stringify(key) + ')'
 
-test('真实鼠标从代码走到复制按钮：全程可见且能真实点到并复制（用户两布局 + 助手浮动层）', { skip: SKIP_REASON }, async () => {
+async function pressEnter(client) {
+  await client.send('Input.dispatchKeyEvent', {
+    type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+  })
+  await client.send('Input.dispatchKeyEvent', {
+    type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+  })
+}
+
+test('真实鼠标：代码块 hover 显形复制图标 → 真实点击复制（用户与助手一致）；行内代码无复制入口', { skip: SKIP_REASON }, async () => {
   mkdirSync(TMP, { recursive: true })
   const profile = join(TMP, 'chrome-pointer-' + process.pid)
   rmSync(profile, { recursive: true, force: true })
   mkdirSync(profile, { recursive: true })
   const url = pathToFileURL(join(ROOT, 'test/fixtures/pointer.html')).href
-  // detached：失败/结束时可以按进程组清理 Chrome 的 renderer/GPU 子进程；
-  // 否则子进程会继承 stderr 管道，node:test 等不到句柄释放而长时间挂起。
   const child = spawn(CHROME, [...chromeArgs(profile), url], { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
   child.unref()
   let client = null
@@ -193,13 +201,14 @@ test('真实鼠标从代码走到复制按钮：全程可见且能真实点到�
     }
     assert.equal(ready, true, 'fixture 页面未就绪')
 
-    async function runPath(key, expected) {
+    async function runBlock(key) {
       const initial = await evaluate(client, pointerInfo(key))
-      assert.equal(initial.visible, false, key + '：初始不应显示按钮')
+      assert.equal(initial.visible, false, key + '：初始不应显示复制图标')
       await mouseMove(client, initial.codeCenter.x, initial.codeCenter.y)
-      await sleep(60)
+      await sleep(220)
       const hovered = await evaluate(client, pointerInfo(key))
-      assert.equal(hovered.visible, true, key + '：悬停代码后按钮未显形')
+      assert.equal(hovered.visible, true, key + '：悬停代码块后复制图标未显形')
+      assert.equal(hovered.pointerEvents, 'auto', key + '：显形后按钮应可点击')
 
       const start = initial.codeCenter
       const end = hovered.buttonCenter
@@ -212,53 +221,87 @@ test('真实鼠标从代码走到复制按钮：全程可见且能真实点到�
         await mouseMove(client, start.x + dx * ratio, start.y + dy * ratio)
         await sleep(16 + (step % 2) * 12)
         const live = await evaluate(client, pointerInfo(key))
-        assert.equal(live.visible, true, key + '：真实指针路径第 ' + step + '/' + steps + ' 步按钮已隐藏')
+        assert.equal(live.visible, true, key + '：真实指针路径第 ' + step + '/' + steps + ' 步复制图标已隐藏')
       }
 
       const atButton = await evaluate(client, pointerInfo(key))
       assert.equal(atButton.visible, true, key + '：到达按钮时不可见')
       assert.equal(atButton.hit, true, key + '：按钮不可命中（elementFromPoint 不是按钮）')
       await mouseClick(client, atButton.buttonCenter.x, atButton.buttonCenter.y)
-      await sleep(120)
+      await sleep(150)
       const copied = await evaluate(client, pointerInfo(key))
-      assert.equal(copied.clipboard[copied.clipboard.length - 1], expected, key + '：真实点击复制的不是代码原文')
+      const last = copied.clipboard[copied.clipboard.length - 1]
+      assert.equal(last, 'const x = 1', key + '：真实点击复制的不是代码原文')
       assert.equal(copied.visible, true, key + '：复制反馈期间按钮应保持可见')
+
+      await mouseMove(client, 5, 5)
+      // 用户消息的 ✓ 反馈要停留 1.4s，反馈结束后才隐藏；轮询等待而非固定 sleep。
+      let hidden = false
+      for (let attempt = 0; attempt < 30; attempt++) {
+        await sleep(100)
+        const away = await evaluate(client, pointerInfo(key))
+        if (!away.visible) { hidden = true; break }
+      }
+      assert.equal(hidden, true, key + '：指针离开代码块后复制图标未隐藏（反馈结束后）')
       return { distance, steps }
     }
 
-    const midline = await runPath('midline', 'npm run build')
-    const lineend = await runPath('lineend', 'dsh-graph')
-    const assistant = await runPath('assistant', 'assistant-code')
-    assert.ok(midline.distance > 300, '中段行内代码→按钮距离异常（应体现长路径）：' + midline.distance)
-    assert.ok(lineend.distance < 80, '行尾代码的按钮没有紧贴代码：' + lineend.distance)
+    const userResult = await runBlock('user')
+    const assistantResult = await runBlock('assistant')
 
-    // 助手浮动按钮的键盘入口：Tab 聚焦 → 显形 → Enter 复制。
-    const label = await evaluate(client, 'window.__focusFloating()')
-    await sleep(60)
-    const focused = await evaluate(client, pointerInfo('assistant'))
-    assert.equal(focused.visible, true, '键盘聚焦后浮动按钮未显形')
-    assert.equal(focused.tabindex, '0', '浮动按钮必须进入 tab 序')
-    assert.ok(String(label).indexOf('assistant-code') >= 0, '键盘入口未定位到行内代码：' + label)
-    await client.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key: 'Enter',
-      code: 'Enter',
-      windowsVirtualKeyCode: 13,
-      nativeVirtualKeyCode: 13,
-    })
-    await client.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: 'Enter',
-      code: 'Enter',
-      windowsVirtualKeyCode: 13,
-      nativeVirtualKeyCode: 13,
-    })
-    await sleep(150)
-    const keyboardCopied = await evaluate(client, pointerInfo('assistant'))
-    assert.equal(keyboardCopied.clipboard[keyboardCopied.clipboard.length - 1], 'assistant-code', '键盘 Enter 未完成复制')
-    process.stdout.write('[pointer-cdp] midline=' + midline.steps + ' steps/' + Math.round(midline.distance) + 'px'
-      + ' lineend=' + lineend.steps + ' steps/' + Math.round(lineend.distance) + 'px'
-      + ' assistant=' + assistant.steps + ' steps/' + Math.round(assistant.distance) + 'px\n')
+    // 行内代码没有任何复制入口/浮层；悬停也会不产生插件按钮。
+    const inlineBefore = await evaluate(client, 'window.__inlineInfo()')
+    assert.equal(inlineBefore.pluginButtons, 1, '插件只应注入用户代码块的 1 个按钮')
+    assert.equal(inlineBefore.layers, 0, '不应存在 body 浮动层')
+    assert.equal(inlineBefore.inlineButtons, 0, '助手行内代码不应有复制按钮')
+    await mouseMove(client, inlineBefore.inlineCenter.x, inlineBefore.inlineCenter.y)
+    await sleep(220)
+    const inlineAfter = await evaluate(client, 'window.__inlineInfo()')
+    assert.equal(inlineAfter.pluginButtons, 1, '悬停行内代码不应出现复制按钮')
+    assert.equal(inlineAfter.layers, 0, '悬停行内代码不应出现浮层')
+    assert.equal(inlineAfter.inlineButtons, 0)
+    assert.deepEqual(inlineAfter.clipboard, inlineBefore.clipboard, '悬停行内代码不应触发复制')
+
+    // 键盘：真实 Tab 键聚焦复制按钮（:focus-visible 显形）→ Enter 复制（用户与助手都可用）。
+    await evaluate(client, 'window.__blurActive()')
+    async function pressTab() {
+      await client.send('Input.dispatchKeyEvent', {
+        type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9,
+      })
+      await client.send('Input.dispatchKeyEvent', {
+        type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9,
+      })
+    }
+    let active = await evaluate(client, 'window.__activeInfo()')
+    if (active.key === null) {
+      await pressTab()
+      await sleep(180)
+      active = await evaluate(client, 'window.__activeInfo()')
+    }
+    for (const key of ['user', 'assistant']) {
+      let attempts = 0
+      while (active.key !== key && attempts < 6) {
+        await pressTab()
+        await sleep(150)
+        active = await evaluate(client, 'window.__activeInfo()')
+        attempts += 1
+      }
+      assert.equal(active.key, key, 'Tab 未聚焦到 ' + key + ' 的复制按钮：' + JSON.stringify(active))
+      assert.equal(active.opacity, '1', key + '：键盘聚焦后复制图标未显形（:focus-visible）')
+      const before = await evaluate(client, pointerInfo(key))
+      const beforeClicks = await evaluate(client, 'window.__copyClicks.length')
+      await pressEnter(client)
+      await sleep(200)
+      const entered = await evaluate(client, pointerInfo(key))
+      const afterClicks = await evaluate(client, 'window.__copyClicks.length')
+      assert.equal(afterClicks, beforeClicks + 1, key + '：Enter 未触发按钮 click（clicks=' + afterClicks + ' active=' + JSON.stringify(await evaluate(client, 'window.__activeInfo()')) + '）')
+      assert.equal(entered.clipboard.length, before.clipboard.length + 1, key + '：Enter 未触发复制')
+      assert.equal(entered.clipboard[entered.clipboard.length - 1], 'const x = 1', key + '：Enter 复制内容不正确')
+    }
+
+    process.stdout.write('[pointer-cdp] user-block=' + userResult.steps + ' steps/' + Math.round(userResult.distance) + 'px'
+      + ' assistant-block=' + assistantResult.steps + ' steps/' + Math.round(assistantResult.distance) + 'px'
+      + ' inline-copy=absent keyboard-enter=ok\n')
   } finally {
     try { if (client !== null) await client.close() } catch (error) { /* 已关闭 */ }
     try { child.stderr.destroy() } catch (error) { /* 已销毁 */ }

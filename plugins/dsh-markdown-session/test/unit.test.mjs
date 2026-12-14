@@ -399,7 +399,9 @@ test('气泡锚点是消息节点根：流式与历史 step 都有外壳，且�
   assert.equal(css.includes(':has(:has'), false, '不得嵌套 :has（Chrome 会判整条非法）')
   // 行容器不是 flex 容器：不得对 [data-chat-flow-kind] 注入布局属性。
   // （插件自己的 composer 工具栏可以有自己的 justify-content，所以按「命中行容器的规则」检查。）
-  const rowRules = rules.filter((line) => line.includes('[data-chat-flow-kind='))
+  // 只看「命中行容器本身」的规则；助手代码块的复制按钮规则也带 assistant-step 前缀，
+  // 但它命中的是 button（不是行容器），按钮自己的 justify-content 合法。
+  const rowRules = rules.filter((line) => line.includes('[data-chat-flow-kind=') && !line.includes('button'))
   assert.ok(rowRules.length > 0, '找不到行容器相关规则')
   for (const rowRule of rowRules) {
     assert.equal(rowRule.includes('justify-content'), false, '不得向行容器注入 justify-content: ' + rowRule)
@@ -410,12 +412,19 @@ test('气泡锚点是消息节点根：流式与历史 step 都有外壳，且�
   assert.equal(/\[data-text-interaction-source\][^{]*\btable\b/.test(css), false, '表格美化不得依赖 settled（落定会整表增高的突变源）')
 })
 
-test('样式不含 transform / 不针对工具卡与思考块，避免破坏 sticky banner 与既有 UI', () => {
+test('样式不含 transform / 不针对工具卡与思考块；助手代码块只用语义属性做 GitHub 观感', () => {
   const { session } = createSession()
   const css = session.CSS
-  assert.equal(/(^|[;{])\s*transform\s*:/.test(css), false, '不得设置 transform（会破坏 sticky 代码 banner）')
+  assert.equal(/(^|[;{])\s*transform\s*:/.test(css), false, '不得设置 transform')
   assert.equal(css.includes('[data-chat-flow-kind="tool-call"]'), false)
-  assert.equal(css.includes('[data-code-block-banner]'), false)
+  // 2026-12-15 范围修订：助手代码块改为 GitHub 观感（隐藏语言栏/换行控件，只留复制图标）。
+  // 必须用语义属性锚点，且规则必须限定在插件根属性作用域内。
+  const bannerRules = css.split('\n').filter((line) => line.includes('data-code-block-banner'))
+  assert.ok(bannerRules.length > 0, '缺少助手代码块 banner 的样式规则')
+  for (const rule of bannerRules) {
+    assert.ok(rule.includes('html[data-dsh-md-session="on"]'), 'banner 规则必须在插件作用域内：' + rule.slice(0, 80))
+  }
+  assert.equal(css.includes('[data-code-block-content]'), true, '助手代码块根锚点应使用 data-code-block-content')
   assert.equal(/\._[a-zA-Z0-9]{5,}_/.test(css), false, '不得依赖 CSS module hash 类名')
   assert.ok(css.includes('--dsw-alias-markdown-code-block'))
 })

@@ -64,9 +64,16 @@
   .assist-root { display: flex; flex-direction: column; }
   .assist-body { display: flex; flex-direction: column; gap: 16px; }
   .markdown { overflow-wrap: anywhere; min-width: 0; }
+  /* 上游 CodeBlock / CodeToolbar 的最小结构近似。 */
+  .md-code-block { position: relative; margin: 16px 0; border-radius: 8px; background: var(--dsw-alias-markdown-code-block); }
+  .md-code-block .banner-wrap { position: sticky; top: 0; z-index: 6; background: var(--dsw-alias-bg-base); }
+  .md-code-block [data-code-block-banner] { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px; background: var(--dsw-alias-markdown-code-block); font-size: 11px; line-height: 18px; }
+  .md-code-block [data-code-block-banner] button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--dsw-alias-label-secondary); }
+  .md-code-block pre { margin: 0; padding: 16px; overflow-x: auto; background: var(--dsw-alias-markdown-code-block); }
   /* 视觉 fixture 专用：正常使用中按钮只在 hover/focus 时显形；
      截图无法悬停，这里强制显形仅用于展示按钮外观（生产 CSS 不含这条）。 */
   html[data-dsh-md-session="on"] [data-dsh-md-copy] { opacity: 1 !important; pointer-events: auto !important; }
+  html[data-dsh-md-session="on"] [data-chat-flow-kind="assistant-step"] [data-code-block-banner] > :last-child > button:last-of-type { opacity: 1 !important; pointer-events: auto !important; }
 </style>
 </head>
 <body>
@@ -118,7 +125,11 @@
       stage.appendChild(label)
     }
 
-    sectionLabel('用户消息 · 行内代码与围栏代码块（插件自渲染容器）')
+    function copyIcon() {
+      return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
+    }
+
+    sectionLabel('用户消息 · GitHub 观感：无语言栏，仅 hover/聚焦时右上角一个复制图标；行内代码无复制入口')
     var userFlow = document.createElement('div')
     userFlow.setAttribute('data-chat-flow-kind', 'user')
     var userColumn = document.createElement('div')
@@ -128,25 +139,21 @@
     userBody.setAttribute('data-dsh-md', 'user')
     userBody.className = 'dsh-md-user'
     userBody.innerHTML = api.renderUserMarkdown([
-      '行内代码 `npm run build` 旁边是正文，按钮出现在这一行右侧留白，不压正文、不改变行高。',
+      '行内代码 `npm run build` 只有普通样式，不再有复制按钮。',
       '',
       '```javascript',
-      'const copied = navigator.clipboard.writeText(code)',
+      'const copied = writeText(code)',
       'await copied',
       '```',
-      '',
-      '代码块右上角是复制按钮，悬停出现，点击后短暂显示「已复制」。',
     ].join('\n'))
     api.decorateUserTables(userBody, { table: 'Markdown 表格' })
     userBubble.appendChild(userBody)
     userColumn.appendChild(userBubble)
     userFlow.appendChild(userColumn)
     stage.appendChild(userFlow)
-    // 先入文档再装饰：位置测量需要真实布局。
     api.decorateUserCode(userBody)
-    userBody.querySelector('code').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
 
-    sectionLabel('助手消息 · 行内代码使用 body 浮动层（不改写上游节点）')
+    sectionLabel('助手消息 · 同一观感：上游语言栏/自动换行隐藏，只留复制图标（插件不改写 DOM）')
     var assistantFlow = document.createElement('div')
     assistantFlow.setAttribute('data-chat-flow-kind', 'assistant-step')
     var anchor = document.createElement('div')
@@ -158,24 +165,48 @@
     var markdown = document.createElement('div')
     markdown.className = 'markdown'
     markdown.setAttribute('data-text-interaction-source', '')
-    markdown.innerHTML = api.renderUserMarkdown([
-      '助手消息里的行内代码 `dsh-markdown-session` 也有复制入口，代码块则由上游自带按钮。',
-      '',
-      '```js',
-      'const upstream = true',
-      '```',
-    ].join('\n'))
+    markdown.innerHTML = api.renderUserMarkdown('助手消息里的行内代码 `dsh-markdown-session` 也没有复制入口。')
+
+    var block = document.createElement('div')
+    block.className = 'md-code-block'
+    var bannerWrap = document.createElement('div')
+    bannerWrap.className = 'banner-wrap'
+    var banner = document.createElement('div')
+    banner.setAttribute('data-code-block-banner', '')
+    var heading = document.createElement('div')
+    heading.className = 'heading'
+    var language = document.createElement('span')
+    language.textContent = 'javascript'
+    heading.appendChild(language)
+    var actions = document.createElement('div')
+    actions.className = 'actions'
+    var wrapButton = document.createElement('button')
+    wrapButton.setAttribute('type', 'button')
+    wrapButton.setAttribute('aria-label', '自动换行')
+    wrapButton.textContent = 'wrap'
+    var copyButton = document.createElement('button')
+    copyButton.setAttribute('type', 'button')
+    copyButton.setAttribute('aria-label', '复制')
+    copyButton.innerHTML = copyIcon()
+    actions.appendChild(wrapButton)
+    actions.appendChild(copyButton)
+    banner.appendChild(heading)
+    banner.appendChild(actions)
+    bannerWrap.appendChild(banner)
+    var content = document.createElement('div')
+    content.setAttribute('data-code-block-content', '')
+    content.innerHTML = '<pre><code>const upstream = true</code></pre>'
+    block.appendChild(bannerWrap)
+    block.appendChild(content)
+    markdown.appendChild(block)
+
     body.appendChild(markdown)
     root.appendChild(body)
     anchor.appendChild(root)
     assistantFlow.appendChild(anchor)
     stage.appendChild(assistantFlow)
 
-    // 展示浮动按钮：悬停助手消息里的行内代码（合成事件即可触发数据层显形）。
-    var inlineCode = markdown.querySelector('code')
-    inlineCode.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
-
-    // 展示「已复制」反馈：定时重复点击用户代码块按钮，保证截图时反馈仍在（1.4s 会复位）。
+    // 展示「✓ 已复制」反馈：定时重复点击用户代码块按钮，保证截图时反馈仍在（1.4s 会复位）。
     var blockButton = userBody.querySelector('[data-dsh-md-copy="block"]')
     if (blockButton !== null) {
       blockButton.click()
