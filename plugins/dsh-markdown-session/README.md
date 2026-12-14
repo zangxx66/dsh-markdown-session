@@ -81,9 +81,10 @@ marked.parse(text, { gfm: true })  →  DOMPurify.sanitize(html, 白名单)  →
 > 2026-12-15 负责人范围修订：**行内代码不再有任何复制入口**（不包裹、不注入按钮、无浮动层、无指针/键盘监听）；只处理围栏代码块，用户与助手同一观感。
 
 - **用户消息（插件自渲染容器）**：`decorateUserCode` 只把每个 `pre` 包进 `display:block;position:relative` 的 `.dsh-md-copy-block`，并追加一个 24×24 的图标 `<button>`（真实 button，Tab 可达，aria-label「复制」）。行内 `code` 完全不动。按钮默认 `opacity:0;pointer-events:none`，`.dsh-md-copy-block:hover` 或 `:has(:focus-visible)` 时才显形；点击后换 ✓（`aria-label` 与视觉隐藏的 `aria-live` 播报「已复制」），1.4s 复位。包裹层会让 `pre` 误中 `.dsh-md-user :first-child/:last-child` 的外边距归零规则，CSS 显式按包裹前语义还原（首块无上 margin、末块无下 margin、中间 8px），所以包裹前后 `getBoundingClientRect` 一致。
-- **助手消息（上游 React 树，零 DOM 改动、纯 CSS）**：上游 `CodeToolbar` 的 `[data-code-block-banner]` 里含语言标签、状态、自动换行按钮和复制按钮。作用域 CSS 用语义属性做三件事：① 包含 banner 的 sticky 外壳 `:has(> [data-code-block-banner])` 设为 `display:contents`（不再占一行）；② banner 绝对定位到代码块右上角（`top/right:6px`），隐藏标题区（语言标签/文件名）、状态文本与原「非最后一个」按钮（自动换行控件）；③ 只留最后一个按钮（上游复制按钮），改成 24×24 图标按钮，默认隐藏，代码块根 `:has(> [data-code-block-content]):hover` / `:has(:focus-visible)` 时显形。**不注入第二个复制按钮**，复制行为、✓ 反馈（上游 1s）与剪贴板回退都沿用上游。
+- **助手消息（上游 React 树，零 DOM 改动、纯 CSS）**：上游 `CodeToolbar` 的 `[data-code-block-banner]` 里含语言标签、状态、自动换行按钮和复制按钮。作用域 CSS 收紧到上游代码块根 `.md-code-block`，用语义属性做三件事：① 包含 banner 的 sticky 外壳 `.md-code-block > :has(> [data-code-block-banner])` 设为 `display:contents`（不再占一行）；② banner 绝对定位到代码块右上角（`top/right:6px`），隐藏标题区（语言标签/文件名）、状态文本与原「非最后一个」按钮（自动换行控件）；③ 只留最后一个按钮（上游复制按钮），改成 24×24 图标按钮，默认隐藏，代码块根 `.md-code-block:has(> [data-code-block-content]):hover` / `:has(:focus-visible)` 时显形。**不注入第二个复制按钮**，复制行为、✓ 反馈（上游 1s）与剪贴板回退都沿用上游。
 - **复制与反馈（用户侧）**：点击读 `pre > code` 的 `textContent`（只去掉 marked 渲染补的一个结尾换行），不含语言标签与按钮文字；`navigator.clipboard.writeText` 成功后按钮换成 ✓ 并播报「已复制」，1.4s 后复位。非安全上下文（例如 `http://192.168.x.x:3080`）没有 `navigator.clipboard`、或 API 被拒绝/同步抛错时，回退到临时 textarea + `document.execCommand('copy')`，并还原原选区/焦点；回退也失败才 `warn` 一次并保持按钮可再用。所有监听、定时器与用户消息里的按钮/包裹层都在 `dispose()` 里逐项移除，用户容器卸载后 DOM 恢复注入前形态。
 - **无行内复制**：插件没有任何行内包裹层/浮动层/指针或键盘监听；CSS 不含 `dsh-md-copy-inline`/`dsh-md-copy-layer` 等选择器。助手行内代码没有任何复制按钮；用户行内代码保持原样文本选择与布局。
+- **复制图标不遮挡代码文本**：用户消息把滚动视口（pre）右侧收窄 40px（`margin-right:40px`；包裹层补回代码块底色与圆角），按钮悬浮在右侧留白里，横向滚动仍发生在收窄后的 pre 内，长行不会滚到按钮下面；助手消息给 pre 加 `padding-right:40px`（上游默认 `white-space:pre-wrap`，文字在到达按钮前换行）。包裹前后 pre 的 top/height/行高不变，只有右侧留白。E2E 用 Range 文本 rect（先与滚动视口求交）断言按钮与任何可见代码文字不相交，覆盖用户/助手的短块（ssh hostname@ip，窄气泡）与长首行。
 - **真实指针/键盘验收**：CDP `Input.dispatchMouseEvent` 悬停代码块 → 移动 ≥20 步（16-28ms/步）到复制图标 → 真实点击复制（用户/助手一致）；`Input.dispatchKeyEvent` 真实 Tab 聚焦复制按钮（`:focus-visible` 显形）→ Enter 复制；另断言悬停助手行内代码不出现任何按钮/浮层。
 
 ### XSS 白名单
@@ -151,7 +152,7 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 - 输入框格式工具栏 / Write / Preview 的真机目视验收**尚未完成**（当前 profile 的 `dsh-markdown-session` 仍软链到主工作区，工单分支代码未装进运行中的 GUI）。现有证据是 `test/fixtures/preview.html` 的无头 Chrome 全量用例（23 条断言）+ 十张截图；请按「需人工手测的步骤」在真机过一遍。工具栏与预览面板的 `position:absolute` 依赖上游 composer 卡片不裁剪浮层（该锚点本就是上游 popover 的宿主），若真机出现裁剪需改为 portal；让位依赖 `[data-input-scroll]` 仍是编辑器滚动盒、附件容器仍在 overlay 之后与滚动盒之前（上游结构改名会触发「测不到盒子 → 静默关闭」）。
 - **无选区插入的是「空标记对」，不是占位文本**：上游 `InputActions` 只提供 `captureInsertion`（读选区）与 `insertText`（替换 revision 守卫过的区间），没有设置选区的 API（`SessionInput.focus()` 只恢复编辑器自己记住的 selection），所以「插入占位并选中占位」这条路走不通；改为插入 `**|**` / `*|*` / `` `|` `` / `[|](url)` 这类空标记对（GitHub 粗体按钮同款体验），光标就位、直接打字即可。代价：无选区插入是**两个撤销步骤**（撤销需按两次），且链接的 `(url)` 需要用户手动替换成真实地址。
 - `@` 引用卡片在草稿里占 1 个 detect 字符、在草稿文本里占整段 `clipboardText`；插件在两套坐标间换算，但**跨卡片选区**的行前缀/包裹会被拒绝（否则会替换掉卡片本体），只 warn 一次。
-- 代码复制按钮的真机目视验收**尚未完成**（运行中 profile 仍软链主工作区）。自动化证据是 DOM 桩单测 + 无头 Chrome E2E（66 checks）+ CDP 真实指针/键盘路径与 `test/artifacts/copy-buttons-{light,dark}.png`。助手代码块的 GitHub 改造依赖上游语义结构（`data-code-block-banner` 的最后一个 button 是复制按钮、块根有 `data-code-block-content` 直接子元素）；上游若调整 toolbar 顺序，最坏情况是复制按钮被隐藏（不会出现两个），届时需同步更新选择器。
+- 代码复制按钮的真机目视验收**尚未完成**（运行中 profile 仍软链主工作区）。自动化证据是 DOM 桩单测 + 无头 Chrome E2E（70 checks）+ CDP 真实指针/键盘路径与 `test/artifacts/copy-buttons-{light,dark}.png`。助手代码块的 GitHub 改造依赖上游语义结构（块根 `.md-code-block` + `data-code-block-banner` 的最后一个 button 是复制按钮 + 块根有 `data-code-block-content` 直接子元素）；上游若调整 toolbar 顺序，最坏情况是复制按钮被隐藏（不会出现两个），届时需同步更新选择器。
 
 ## 第三方
 
