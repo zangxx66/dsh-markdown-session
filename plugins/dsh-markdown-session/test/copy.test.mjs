@@ -384,13 +384,14 @@ test('助手消息：只注册用户代码块按钮的 3 个委托监听（无 p
 /* ------------------------------------------------------------------ */
 
 test('卸载：监听、定时器、用户消息按钮/包裹层全部移除；之后事件不再产生任何行为', async () => {
-  const { session, document, timers, dispose } = bootstrap()
+  const { session, document, timers, writes, dispose } = bootstrap()
   const { root } = buildUserRoot(document)
   const before = snapshot(root)
   session.decorateUserCode(root)
   const button = root.querySelector('[data-dsh-md-copy="block"]')
   fireClick(document, button)
   await flushMicrotasks()
+  assert.equal(writes.length, 1, '点击后应写入一次剪贴板')
   assert.ok(timers.pendingCount() > 0)
 
   dispose()
@@ -401,10 +402,10 @@ test('卸载：监听、定时器、用户消息按钮/包裹层全部移除；�
   assert.equal(timers.pendingCount(), 0, '卸载后不应残留计时器')
 
   // 卸载后点击残留引用：不应写入剪贴板，也不抛异常。
-  const writesBefore = (await Promise.resolve(), 0)
+  const writesBefore = writes.length
   assert.doesNotThrow(() => fireClick(document, button))
   await flushMicrotasks()
-  assert.equal(writesBefore, 0)
+  assert.equal(writes.length, writesBefore, '卸载后点击不应再写入剪贴板')
 })
 
 /* ------------------------------------------------------------------ */
@@ -420,6 +421,8 @@ test('样式：不存在任何行内复制/浮动层规则；用户代码块按�
   assert.ok(css.includes('.dsh-md-copy-block:hover>[data-dsh-md-copy]'), '缺少代码块 hover 显形规则')
   assert.ok(css.includes('.dsh-md-copy-block:has(:focus-visible)>[data-dsh-md-copy]'), '缺少代码块键盘聚焦显形规则（:focus-visible）')
   assert.ok(css.includes('[data-dsh-md-copy]{') && css.includes('width:24px;height:24px'), '按钮应为 GitHub 同款 24×24 图标按钮')
+  assert.ok(css.includes('.dsh-md-copy-block>pre{margin-right:40px;background:transparent}'), '用户代码块应预留右侧 40px 滚动视口留白')
+  assert.ok(css.includes('.md-code-block [data-code-block-content] pre{padding-right:40px}'), '助手代码块应预留右侧 40px 内边距')
   assert.ok(css.includes('[data-dsh-md-copy][data-copied="1"]'), '缺少已复制态样式')
   assert.ok(css.includes('clip-path:inset(50%)'), '已复制文字应视觉隐藏、只留 aria-live 播报')
   assert.equal(css.includes('padding:0 6px'), false, '反馈态不得撑宽按钮')
@@ -434,6 +437,7 @@ test('样式：助手代码块只用语义属性改成 GitHub 观感（隐藏语
   for (const rule of bannerRules) {
     assert.ok(rule.includes('html[data-dsh-md-session="on"]'), 'banner 规则必须在插件作用域内')
     assert.ok(rule.includes('[data-chat-flow-kind="assistant-step"]'), 'banner 规则只应作用于助手消息')
+    assert.ok(rule.includes('.md-code-block'), 'banner 规则应收紧到上游代码块根 .md-code-block')
     assert.equal(/\._[a-zA-Z0-9]{5,}_/.test(rule), false, '不得依赖 CSS module hash 类名')
   }
   const allCss = session.CSS
@@ -445,7 +449,7 @@ test('样式：助手代码块只用语义属性改成 GitHub 观感（隐藏语
   assert.ok(bannerRules.some((rule) => rule.includes('button:last-of-type') && rule.includes('opacity:0') && rule.includes('pointer-events:none')), '复制按钮默认不应显示')
   assert.ok(bannerRules.some((rule) => rule.includes('[data-code-block-content]') && rule.includes(':hover') && rule.includes('opacity:1')), '缺少代码块 hover 显形规则')
   assert.ok(bannerRules.some((rule) => rule.includes('[data-code-block-content]') && rule.includes(':has(:focus-visible)') && rule.includes('opacity:1')), '缺少代码块键盘聚焦显形规则（:focus-visible）')
-  assert.ok(bannerRules.some((rule) => rule.includes('display:contents!important')), 'banner 外壳应退出文档流（无语言栏高度）')
+  assert.ok(bannerRules.some((rule) => rule.includes('.md-code-block > :has(> [data-code-block-banner]){display:contents!important}')), 'banner 外壳应退出文档流（无语言栏高度），且收紧到 .md-code-block')
   assert.ok(bannerRules.some((rule) => rule.includes('position:absolute!important')), 'banner 应绝对定位到代码块右上角')
   assert.equal(allCss.includes('data-code-block-content'), true)
 })

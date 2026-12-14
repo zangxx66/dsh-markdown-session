@@ -1,7 +1,7 @@
 /**
  * dsh-markdown-session — 浏览器半边（GENERATED FILE，勿手改）。
  * 由 scripts/build.mjs 生成：marked 16.4.2 (MIT) + DOMPurify 3.4.17 (Apache-2.0/MPL-2.0) 内联。
- * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=480636dca3a5f45d。
+ * vendor 指纹：marked=d6d1c8f0d60fec5e purify=b70f3f13df45539c core=082df36623d8660f。
  * 许可证：见 vendor/marked.LICENSE.md、vendor/purify.LICENSE 与 README「第三方」小节。
  */
 window.__ModuleLoader__.load({
@@ -5347,7 +5347,7 @@ module.exports = purify_default;
       var processor = installAssistantProcessor()
       if (processor !== null) addDisposer(processor.dispose)
 
-      // 代码复制：用户消息按钮由组件注入后委托到这里处理；助手消息走 body 浮动层。
+      // 代码复制：只处理用户消息代码块上的按钮（组件注入后委托到这里）；助手代码块复用上游自带复制按钮（仅 CSS 改观感）。
       var codeCopy = installCodeCopy()
       if (codeCopy !== null) addDisposer(codeCopy.dispose)
 
@@ -5495,14 +5495,19 @@ module.exports = purify_default;
          · 隐藏标题区（语言标签/文件名）、状态文本、自动换行按钮，只留最后一个按钮（上游复制按钮）；
          · 复制按钮默认 opacity:0，代码块 :hover / :focus-visible 时显形（键盘 Tab 可到）。
        行内代码没有任何复制样式。 ---- */
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-block{position:relative;display:block}',
+    'html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-block{position:relative;display:block;background:var(--dsw-alias-markdown-code-block);border-radius:var(--dsw-radius-md,8px)}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md="user"] .dsh-md-copy-block>[data-dsh-md-copy]{position:absolute;top:6px;right:6px}',
+    /* 助手消息默认自动换行（上游 white-space:pre-wrap）：给 pre 预留同样的右侧 40px，文字在到达按钮前换行。 */
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block [data-code-block-content] pre{padding-right:40px}',
     /* 包裹层会让 pre 从「容器直接子元素」变成「包裹层第一个/最后一个子元素」，
        从而误中 .dsh-md-user 的 :first-child/:last-child 外边距归零规则。
        这里按「包裹前」的语义显式还原：中间 8px、首块无上边距、末块无下边距。 */
     'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] .dsh-md-copy-block>pre{margin-top:8px;margin-bottom:8px}',
     'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] .dsh-md-copy-block:first-child>pre{margin-top:0}',
     'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] .dsh-md-copy-block:last-child>pre{margin-bottom:0}',
+    /* 复制按钮绝不遮挡代码文本：用户消息把滚动视口（pre）在右侧收窄 40px（6 右边距 + 24 按钮 + 10 间隙），
+       留白由包裹层的代码块底色填充、按钮悬浮在留白里；横向滚动仍在收窄后的 pre 内进行，长行不会滚到按钮下面。 */
+    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] .dsh-md-copy-block>pre{margin-right:40px;background:transparent}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy]{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;line-height:0;cursor:pointer;appearance:none;opacity:0;pointer-events:none;user-select:none;-webkit-user-select:none}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy] svg{display:block;flex:0 0 auto;width:14px;height:14px}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy] [data-dsh-md-copy-icon]{display:block}',
@@ -5516,16 +5521,16 @@ module.exports = purify_default;
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy][data-copied="1"] [data-dsh-md-copy-icon]{display:none}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-copy][data-copied="1"] [data-dsh-md-copy-check]{display:block}',
     /* ---- 助手消息：把上游 CodeToolbar 改成 GitHub 观感（无语言栏/换行控件，只留复制图标） ---- */
-    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] :has(> [data-code-block-banner]){display:contents!important}',
-    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] [data-code-block-banner]{position:absolute!important;top:6px!important;right:6px!important;z-index:3!important;display:block!important;width:auto!important;height:auto!important;margin:0!important;padding:0!important;border:0!important;background:transparent!important;line-height:0!important;font-size:0!important}',
-    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] [data-code-block-banner] > :not(:last-child){display:none!important}',
-    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] [data-code-block-banner] > :last-child > :not(button){display:none!important}',
-    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] [data-code-block-banner] > :last-child > button:not(:last-of-type){display:none!important}',
-    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] [data-code-block-banner] > :last-child > button:last-of-type{display:inline-flex!important;align-items:center;justify-content:center;width:24px!important;height:24px!important;padding:0!important;margin:0!important;border:0!important;border-radius:6px!important;background:transparent!important;color:var(--dsw-alias-label-secondary)!important;line-height:0!important;cursor:pointer;opacity:0;pointer-events:none}',
-    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] [data-code-block-banner] > :last-child > button:last-of-type svg{display:block;width:14px;height:14px}',
-    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] :has(> [data-code-block-content]):hover [data-code-block-banner] > :last-child > button:last-of-type, html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] :has(> [data-code-block-content]):has(:focus-visible) [data-code-block-banner] > :last-child > button:last-of-type{opacity:1;pointer-events:auto}',
-    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] [data-code-block-banner] > :last-child > button:last-of-type:hover{color:var(--dsw-alias-label-primary)!important;background:var(--dsw-alias-interactive-bg-hover)!important}',
-    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] [data-code-block-banner] > :last-child > button:last-of-type:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block > :has(> [data-code-block-banner]){display:contents!important}',
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block [data-code-block-banner]{position:absolute!important;top:6px!important;right:6px!important;z-index:3!important;display:block!important;width:auto!important;height:auto!important;margin:0!important;padding:0!important;border:0!important;background:transparent!important;line-height:0!important;font-size:0!important}',
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block [data-code-block-banner] > :not(:last-child){display:none!important}',
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block [data-code-block-banner] > :last-child > :not(button){display:none!important}',
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block [data-code-block-banner] > :last-child > button:not(:last-of-type){display:none!important}',
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block [data-code-block-banner] > :last-child > button:last-of-type{display:inline-flex!important;align-items:center;justify-content:center;width:24px!important;height:24px!important;padding:0!important;margin:0!important;border:0!important;border-radius:6px!important;background:transparent!important;color:var(--dsw-alias-label-secondary)!important;line-height:0!important;cursor:pointer;opacity:0;pointer-events:none}',
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block [data-code-block-banner] > :last-child > button:last-of-type svg{display:block;width:14px;height:14px}',
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block:has(> [data-code-block-content]):hover [data-code-block-banner] > :last-child > button:last-of-type, html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block:has(> [data-code-block-content]):has(:focus-visible) [data-code-block-banner] > :last-child > button:last-of-type{opacity:1;pointer-events:auto}',
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block [data-code-block-banner] > :last-child > button:last-of-type:hover{color:var(--dsw-alias-label-primary)!important;background:var(--dsw-alias-interactive-bg-hover)!important}',
+    'html[' + ROOT_ATTR + '="on"] [data-chat-flow-kind="assistant-step"] .md-code-block [data-code-block-banner] > :last-child > button:last-of-type:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
     '.dsh-md-user-preview{display:inline;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}',
     '.dsh-md-table-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;margin:8px 0}',
     '.dsh-md-table-scroll:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}',
