@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>dsh-markdown-session 代码块复制 · 真实指针路径 fixture</title>
+<style>
+  /* 近似复刻 DSH 主题变量与用户/助手消息最小结构；供 CDP 真实鼠标路径测试。 */
+  :root {
+    --dsh-chat-content-width: 748px;
+    --dsh-content-font-size: 14px;
+    --dsh-content-font-delta: 0px;
+    --dsw-radius-xl: 20px;
+    --dsw-radius-md: 8px;
+    --dsw-radius-sm: 4px;
+    --ds-font-family-code: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --dsw-alias-bg-base: rgb(255, 255, 255);
+    --dsw-alias-label-primary: rgb(15, 17, 21);
+    --dsw-alias-label-secondary: rgb(97, 102, 107);
+    --dsw-alias-markdown-code-block: rgb(249, 250, 251);
+    --dsw-alias-markdown-inline-code: rgb(250, 250, 250);
+    --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
+    --dsw-alias-border-l2: rgba(0, 0, 0, 0.1);
+    --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
+    --dsw-specific-bubble: rgb(237, 243, 254);
+  }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--dsw-alias-bg-base);
+    color: var(--dsw-alias-label-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: var(--dsh-content-font-size);
+    line-height: 22px;
+    padding: 24px 0;
+  }
+  .page { max-width: 760px; margin: 0 auto; padding: 0 16px; }
+  .case { margin: 14px 0 28px; }
+  [data-chat-flow-kind="user"] { display: block; }
+  [data-chat-flow-kind="user"] > div { display: flex; flex-direction: column; align-items: flex-end; width: 100%; }
+  [data-chat-flow-kind="user"] [data-message-bubble] { max-width: min(calc(var(--dsh-chat-content-width) * 0.72), 82%); }
+  [data-message-bubble] {
+    background: var(--dsw-specific-bubble);
+    border-radius: var(--dsw-radius-xl);
+    max-width: 100%;
+    padding: 10px 16px;
+    color: var(--dsw-alias-label-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  [data-chat-flow-kind="assistant-step"] { display: flex; flex-direction: column; }
+  [data-slot] { display: contents; }
+  .assist-root { display: flex; flex-direction: column; }
+  .assist-body { display: flex; flex-direction: column; gap: 16px; }
+  .markdown { overflow-wrap: anywhere; min-width: 0; }
+  /* 上游 CodeBlock / CodeToolbar 的最小结构近似（hash 类名不参与断言）。 */
+  .md-code-block { position: relative; margin: 16px 0; border-radius: 8px; background: var(--dsw-alias-markdown-code-block); }
+  .md-code-block .banner-wrap { position: sticky; top: 0; z-index: 6; background: var(--dsw-alias-bg-base); }
+  .md-code-block [data-code-block-banner] { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px; background: var(--dsw-alias-markdown-code-block); font-size: 11px; line-height: 18px; }
+  .md-code-block [data-code-block-banner] button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--dsw-alias-label-secondary); }
+  .md-code-block pre { margin: 0; padding: 16px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; background: var(--dsw-alias-markdown-code-block); }
+</style>
+</head>
+<body>
+<div class="page">
+  <div id="stage"></div>
+</div>
+<script>
+  window.__ModuleLoader__ = { load(registration) { window.__registration = registration } }
+  window.__clipboard = []
+</script>
+<script src="../../client.js"></script>
+<script>
+  (function () {
+    'use strict'
+    var plugin = window.__registration.factory(function (specifier) {
+      if (specifier === 'react') {
+        return {
+          createElement: function (type, props) { return { type: type, props: props || {} } },
+          useMemo: function (factory) { return factory() },
+          useRef: function (value) { return { current: value } },
+          useState: function (value) { return [value, function () {}] },
+          useEffect: function () {},
+        }
+      }
+      throw new Error('未声明的 require: ' + specifier)
+    })
+    var api = plugin.__test
+    plugin.apply({
+      slots: {
+        inject: function (name, callback) { return callback() },
+        register: function () { return function () {} },
+      },
+      effect: function (callback) { return callback() },
+      get: function () { return undefined },
+    })
+
+    try {
+      Object.defineProperty(window.navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: function (text) {
+            window.__clipboard.push(String(text))
+            return Promise.resolve()
+          },
+        },
+      })
+    } catch (error) { /* 已有不可重定义的 clipboard 时忽略 */ }
+
+    var stage = document.getElementById('stage')
+
+    // ---- 用户消息：行内代码 + 围栏代码块（只给代码块装饰复制按钮）----
+    var userHolder = document.createElement('div')
+    userHolder.className = 'case'
+    userHolder.id = 'case-user'
+    var userFlow = document.createElement('div')
+    userFlow.setAttribute('data-chat-flow-kind', 'user')
+    var userColumn = document.createElement('div')
+    var userBubble = document.createElement('div')
+    userBubble.setAttribute('data-message-bubble', '')
+    var userBody = document.createElement('div')
+    userBody.setAttribute('data-dsh-md', 'user')
+    userBody.className = 'dsh-md-user'
+    userBody.innerHTML = api.renderUserMarkdown('说明文字 `npm run build` 行内代码不要复制按钮。\n\n```js\nconst x = 1\n```')
+    userBubble.appendChild(userBody)
+    userColumn.appendChild(userBubble)
+    userFlow.appendChild(userColumn)
+    userHolder.appendChild(userFlow)
+    stage.appendChild(userHolder)
+    api.decorateUserCode(userBody)
+
+    // ---- 助手消息：上游 CodeToolbar 结构的代码块（复制按钮不注入，用上游自带）----
+    var assistantHolder = document.createElement('div')
+    assistantHolder.className = 'case'
+    assistantHolder.id = 'case-assistant'
+    var flow = document.createElement('div')
+    flow.setAttribute('data-chat-flow-kind', 'assistant-step')
+    var anchor = document.createElement('div')
+    anchor.setAttribute('data-slot', 'conversation.chat.node')
+    var root = document.createElement('div')
+    root.className = 'assist-root'
+    var body = document.createElement('div')
+    body.className = 'assist-body'
+    var markdown = document.createElement('div')
+    markdown.className = 'markdown'
+    markdown.setAttribute('data-text-interaction-source', '')
+    markdown.innerHTML = api.renderUserMarkdown('助手行内 `dsh-graph` 也没有复制入口。')
+    var block = document.createElement('div')
+    block.className = 'md-code-block'
+    var bannerWrap = document.createElement('div')
+    bannerWrap.className = 'banner-wrap'
+    var banner = document.createElement('div')
+    banner.setAttribute('data-code-block-banner', '')
+    var heading = document.createElement('div')
+    heading.className = 'heading'
+    var language = document.createElement('span')
+    language.textContent = 'javascript'
+    heading.appendChild(language)
+    var actions = document.createElement('div')
+    actions.className = 'actions'
+    var wrapButton = document.createElement('button')
+    wrapButton.setAttribute('type', 'button')
+    wrapButton.setAttribute('aria-label', '自动换行')
+    wrapButton.textContent = 'wrap'
+    var copyButton = document.createElement('button')
+    copyButton.setAttribute('type', 'button')
+    copyButton.setAttribute('aria-label', '复制')
+    copyButton.setAttribute('data-test-code-copy', '')
+    copyButton.textContent = 'copy'
+    copyButton.addEventListener('click', function () {
+      var clipboard = window.navigator !== undefined && window.navigator !== null ? window.navigator.clipboard : null
+      if (clipboard && typeof clipboard.writeText === 'function') clipboard.writeText('const x = 1')
+    })
+    actions.appendChild(wrapButton)
+    actions.appendChild(copyButton)
+    banner.appendChild(heading)
+    banner.appendChild(actions)
+    bannerWrap.appendChild(banner)
+    var content = document.createElement('div')
+    content.setAttribute('data-code-block-content', '')
+    content.innerHTML = '<pre><code>const x = 1</code></pre>'
+    block.appendChild(bannerWrap)
+    block.appendChild(content)
+    markdown.appendChild(block)
+    body.appendChild(markdown)
+    root.appendChild(body)
+    anchor.appendChild(root)
+    flow.appendChild(anchor)
+    assistantHolder.appendChild(flow)
+    stage.appendChild(assistantHolder)
+
+    function rectOf(node) {
+      var rect = node.getBoundingClientRect()
+      return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+    }
+
+    /**
+     * CDP 测试读取：代码块中心、复制按钮中心、可见性（opacity）、命中、剪贴板调用。
+     * key: 'user' | 'assistant'
+     */
+    window.__pointerInfo = function (key) {
+      var holder = document.getElementById('case-' + key)
+      var blockRoot = key === 'user'
+        ? holder.querySelector('.dsh-md-copy-block')
+        : holder.querySelector('.md-code-block')
+      var button = key === 'user'
+        ? holder.querySelector('[data-dsh-md-copy="block"]')
+        : holder.querySelector('[data-test-code-copy]')
+      var hoverTarget = key === 'user' ? holder.querySelector('pre') : holder.querySelector('[data-code-block-content]')
+      var blockRect = rectOf(blockRoot)
+      var buttonRect = rectOf(button)
+      var targetRect = rectOf(hoverTarget)
+      return {
+        blockRect: blockRect,
+        buttonRect: buttonRect,
+        codeCenter: { x: (targetRect.left + targetRect.right) / 2, y: (targetRect.top + targetRect.bottom) / 2 },
+        buttonCenter: { x: (buttonRect.left + buttonRect.right) / 2, y: (buttonRect.top + buttonRect.bottom) / 2 },
+        visible: window.getComputedStyle(button).opacity === '1',
+        pointerEvents: window.getComputedStyle(button).pointerEvents,
+        hit: (function () {
+          var node = document.elementFromPoint(
+            (buttonRect.left + buttonRect.right) / 2,
+            (buttonRect.top + buttonRect.bottom) / 2,
+          )
+          return node !== null && (node === button || button.contains(node))
+        }()),
+        clipboard: window.__clipboard.slice(),
+      }
+    }
+
+    /** 行内代码相关：插件注入按钮数、浮层数、任意复制按钮总数（含上游复制按钮）。 */
+    window.__inlineInfo = function () {
+      var row = document.querySelector('#case-assistant [data-text-interaction-source]')
+      var inline = row !== null ? row.querySelector('p code') : null
+      var rect = inline !== null ? inline.getBoundingClientRect() : null
+      return {
+        pluginButtons: document.querySelectorAll('[data-dsh-md-copy]').length,
+        layers: document.querySelectorAll('[data-dsh-md-copy-layer]').length,
+        inlineButtons: row !== null ? row.querySelectorAll('p [data-dsh-md-copy]').length : -1,
+        inlineCenter: rect !== null ? { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 } : null,
+        clipboard: window.__clipboard.slice(),
+      }
+    }
+
+    window.__activeInfo = function () {
+      var el = document.activeElement
+      var userButton = document.querySelector('#case-user [data-dsh-md-copy="block"]')
+      var assistantButton = document.querySelector('#case-assistant [data-test-code-copy]')
+      return {
+        tag: el !== null && el !== undefined ? el.tagName : null,
+        key: el === userButton ? 'user' : (el === assistantButton ? 'assistant' : null),
+        opacity: el !== null && el !== undefined && el !== document.body ? window.getComputedStyle(el).opacity : null,
+      }
+    }
+
+    window.__blurActive = function () {
+      if (document.activeElement !== null && document.activeElement !== document.body && typeof document.activeElement.blur === 'function') document.activeElement.blur()
+    }
+
+    window.__focusCopy = function (key) {
+      var holder = document.getElementById('case-' + key)
+      var button = key === 'user'
+        ? holder.querySelector('[data-dsh-md-copy="block"]')
+        : holder.querySelector('[data-test-code-copy]')
+      button.focus()
+      return { opacity: window.getComputedStyle(button).opacity, active: document.activeElement === button }
+    }
+
+    window.__copyClicks = []
+    document.addEventListener('click', function (event) {
+      var node = event.target
+      if (node !== null && node !== undefined && typeof node.closest === 'function') {
+        var button = node.closest('button')
+        if (button !== null) window.__copyClicks.push(button.hasAttribute('data-test-code-copy') ? 'assistant' : (button.hasAttribute('data-dsh-md-copy') ? 'user' : 'other'))
+      }
+    }, true)
+
+    window.__ready = true
+  }())
+</script>
+</body>
+</html>

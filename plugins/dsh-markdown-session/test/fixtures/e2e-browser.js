@@ -41,6 +41,83 @@
     return new Promise(function (resolve) { setTimeout(resolve, ms) })
   }
 
+  /** 轮询等待条件成立（避免固定 sleep 在慢机器/虚拟时间下抖动）。 */
+  async function waitFor(predicate, timeout) {
+    var deadline = Date.now() + (timeout || 1500)
+    while (Date.now() < deadline) {
+      if (predicate()) return true
+      await wait(20)
+    }
+    return predicate()
+  }
+
+  /** 注入剪贴板桩（headless 下 navigator.clipboard 需要权限，这里直接记录调用）。 */
+  function stubClipboard() {
+    var calls = []
+    Object.defineProperty(window.navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: function (text) {
+          calls.push(String(text))
+          return Promise.resolve()
+        },
+      },
+    })
+    return calls
+  }
+
+  /** 收集根节点内所有可见文字矩形（跳过复制按钮自身的隐藏文案）。 */
+  function textRectsWithin(root) {
+    var rects = []
+    if (root === null || root === undefined) return rects
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null)
+    var node
+    while ((node = walker.nextNode()) !== null) {
+      if (!/\S/.test(node.nodeValue || '')) continue
+      var parent = node.parentElement
+      if (parent !== null && parent.closest('[data-dsh-md-copy]') !== null) continue
+      var range = document.createRange()
+      range.selectNodeContents(node)
+      var list = range.getClientRects()
+      for (var index = 0; index < list.length; index++) rects.push(list[index])
+    }
+    return rects
+  }
+
+  function rectsOverlap(first, second) {
+    return first.left < second.right - 0.5
+      && first.right > second.left + 0.5
+      && first.top < second.bottom - 0.5
+      && first.bottom > second.top + 0.5
+  }
+
+  /**
+   * 代码块里「可见」文本的矩形：Range 的布局 rect 对横向溢出视口的文字仍会延伸到视口外，
+   * 所以先与滚动视口（pre 的 border box）求交；被视口裁掉的部分不可见，不算遮挡。
+   */
+  function clippedCodeTextRects(root, clipRect) {
+    var out = []
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null)
+    var node
+    while ((node = walker.nextNode()) !== null) {
+      if (!/\S/.test(node.nodeValue || '')) continue
+      var parent = node.parentElement
+      if (parent !== null && parent.closest('[data-dsh-md-copy]') !== null) continue
+      var range = document.createRange()
+      range.selectNodeContents(node)
+      var list = range.getClientRects()
+      for (var index = 0; index < list.length; index++) {
+        var rect = list[index]
+        var left = Math.max(rect.left, clipRect.left)
+        var right = Math.min(rect.right, clipRect.right)
+        var top = Math.max(rect.top, clipRect.top)
+        var bottom = Math.min(rect.bottom, clipRect.bottom)
+        if (right - left > 0.5 && bottom - top > 0.5) out.push({ left: left, top: top, right: right, bottom: bottom })
+      }
+    }
+    return out
+  }
+
   function el(tag, attrs, text) {
     var node = document.createElement(tag)
     if (attrs) for (var key in attrs) node.setAttribute(key, attrs[key])
@@ -519,13 +596,31 @@
       + '</tr></thead><tbody><tr>' + new Array(12).fill('<td>值</td>').join('') + '</tr></tbody></table></div>'
     settled.markdown.appendChild(wideHolder)
     var codeBlock = el('div', { class: 'md-code-block' })
-    var banner = el('div', { 'data-code-block-banner': '' }, 'javascript · 复制')
-    banner.style.position = 'sticky'
-    banner.style.top = '0px'
+    var bannerWrap = el('div', { class: 'banner-wrap' })
+    var banner = el('div', { 'data-code-block-banner': '' })
+    var heading = el('div', { class: 'heading' })
+    var languageSpan = el('span', { 'data-test-code-language': '' }, 'javascript')
+    heading.appendChild(languageSpan)
+    var actions = el('div', { class: 'actions' })
+    var statusSpan = el('span', { 'data-test-code-status': '' }, 'streaming')
+    var wrapButton = el('button', { type: 'button', 'data-test-code-wrap': '', 'aria-label': '自动换行' }, 'wrap')
+    var copyButton = el('button', { type: 'button', 'data-test-code-copy': '', 'aria-label': '复制' }, '复制')
+    copyButton.addEventListener('click', function () {
+      var clipboard = window.navigator !== undefined && window.navigator !== null ? window.navigator.clipboard : null
+      if (clipboard && typeof clipboard.writeText === 'function') clipboard.writeText('const x = 1')
+    })
+    actions.append(statusSpan, wrapButton, copyButton)
+    banner.append(heading, actions)
+    bannerWrap.appendChild(banner)
     var codeContent = el('div', { 'data-code-block-content': '' })
     codeContent.innerHTML = '<pre><code>const x = 1</code></pre>'
-    codeBlock.append(banner, codeContent)
+    codeBlock.append(bannerWrap, codeContent)
     settled.markdown.appendChild(codeBlock)
+    settled.codeBlock = codeBlock
+    settled.codeBanner = banner
+    settled.codeBannerWrap = bannerWrap
+    settled.codeWrapButton = wrapButton
+    settled.codeCopyButton = copyButton
 
     var streaming = buildAssistantRow({
       streaming: true,
@@ -598,6 +693,280 @@
       assertEqual(ctx.slot.options.priority, api.SHADOW_PRIORITY, '槽 priority')
       assert(ctx.slot.options.priority < 100, 'priority 必须低于上游 100')
       assertEqual(typeof ctx.slot.component, 'function', '槽组件')
+    })
+
+    /* ---- 2.5 代码块复制按钮（GitHub 观感；行内代码没有复制入口） ---- */
+    var copyUserContainer = null
+    var copyUserBubble = null
+    var copyUserSnapshot = null
+
+    await check('copy/用户消息：只装饰围栏代码块（行内代码无包裹/无按钮），布局不变', async function () {
+      var flow = el('div', { 'data-chat-flow-kind': 'user' })
+      var bubble = el('div', { 'data-message-bubble': '' })
+      var container = el('div', { 'data-dsh-md': 'user', class: 'dsh-md-user' })
+      container.innerHTML = api.renderUserMarkdown('行内 `npm run build` 结束\n\n```js\nconst x = 1\n```')
+      bubble.appendChild(container)
+      flow.appendChild(bubble)
+      stage.appendChild(flow)
+      copyUserContainer = container
+      copyUserBubble = bubble
+      copyUserSnapshot = container.innerHTML
+
+      var inline = container.querySelector('code')
+      var pre = container.querySelector('pre')
+      var inlineBefore = inline.getBoundingClientRect()
+      var preBefore = pre.getBoundingClientRect()
+
+      assertEqual(api.decorateUserCode(container), 1, '只应装饰 1 个围栏代码块')
+      assertEqual(container.querySelectorAll('[data-dsh-md-copy]').length, 1, '整条消息只应有 1 个复制按钮（代码块）')
+      assertEqual(container.querySelectorAll('[data-dsh-md-copy="inline"]').length, 0, '行内代码不应有复制按钮')
+      assertEqual(container.querySelectorAll('[data-dsh-md-copy-inline], [data-dsh-md-copy-layer]').length, 0, '不应有行内包裹层/浮动层')
+      assertEqual(document.querySelector('[data-dsh-md-copy-layer]'), null, '不应有 body 浮动层')
+      assertEqual(inline.parentNode.tagName, 'P', '行内代码被包裹了')
+      assertEqual(inline.nextSibling !== null && inline.nextSibling.nodeType === 3, true, '行内代码后只应是原文文本节点，不应追加按钮')
+      assertEqual(inline.textContent, 'npm run build')
+      assertEqual(inline.getBoundingClientRect().height, inlineBefore.height, '行内代码行高被改变')
+      assert(Math.abs(inline.getBoundingClientRect().top - inlineBefore.top) < 0.5, '行内代码位置被改变')
+
+      var button = container.querySelector('[data-dsh-md-copy="block"]')
+      assert(button !== null, '代码块复制按钮缺失')
+      assertEqual(button.tagName, 'BUTTON')
+      assertEqual(button.getAttribute('aria-label'), '复制')
+      assertEqual(pre.parentNode.getAttribute('data-dsh-md-copy-block'), '1', '代码块未包裹')
+      var buttonRect = button.getBoundingClientRect()
+      var preRect = pre.getBoundingClientRect()
+      assertEqual(Math.round(buttonRect.width), 24, '按钮应为 GitHub 同款 24×24')
+      assertEqual(Math.round(buttonRect.height), 24, '按钮应为 GitHub 同款 24×24')
+      var blockRect = button.parentNode.getBoundingClientRect()
+      assert(buttonRect.right <= blockRect.right + 0.5 && buttonRect.left >= blockRect.left - 0.5, '按钮应位于代码块右上角（包裹层内）')
+      assert(buttonRect.top >= blockRect.top - 0.5 && buttonRect.bottom <= blockRect.bottom + 0.5, '按钮应位于代码块右上角（包裹层内）')
+      // 预留右侧空间：按钮完全在 pre 滚动视口右侧的留白里（不与代码文字区域水平相交）。
+      assert(buttonRect.left >= preRect.right - 0.5, '按钮不得进入代码滚动视口：button=' + buttonRect.left + ' pre.right=' + preRect.right)
+      assert(preRect.right <= blockRect.right - 30, 'pre 右侧应留出按钮 + 间距的空间')
+
+      var preAfter = pre.getBoundingClientRect()
+      assert(Math.abs(preAfter.height - preBefore.height) < 0.5, '代码块高度被改变')
+      assert(Math.abs(preAfter.top - preBefore.top) < 0.5, '代码块位置被改变')
+      assertEqual(pre.textContent, 'const x = 1\n', '代码块原文被改写')
+
+      assertEqual(api.decorateUserCode(container), 0, '重复装饰不应新增按钮')
+      assertEqual(container.querySelectorAll('[data-dsh-md-copy]').length, 1)
+
+      // hover 前隐藏；键盘聚焦（:focus-within）显形；失焦隐藏。
+      assertEqual(window.getComputedStyle(button).opacity, '0', '未悬停/聚焦时按钮不应显示')
+      button.focus()
+      assert(await waitFor(function () { return window.getComputedStyle(button).opacity === '1' }, 800), '键盘聚焦后按钮未显形')
+      button.blur()
+      assert(await waitFor(function () { return window.getComputedStyle(button).opacity === '0' }, 800), '失焦后按钮未隐藏')
+    })
+
+    await check('copy/用户消息：代码块按钮复制原文、✓ 反馈短暂显示后复位、不干扰选择', async function () {
+      var calls = stubClipboard()
+      var button = copyUserContainer.querySelector('[data-dsh-md-copy="block"]')
+      var code = copyUserContainer.querySelector('pre code')
+      var range = document.createRange()
+      range.selectNodeContents(code)
+      var selection = window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      var selectedBefore = selection.toString()
+      var buttonBefore = button.getBoundingClientRect()
+
+      button.click()
+      assert(await waitFor(function () { return button.getAttribute('data-copied') === '1' }, 1500), '缺少已复制反馈')
+      assertEqual(calls[calls.length - 1], 'const x = 1', '代码块剪贴板内容必须等于原文（不含语言标签/按钮文案）')
+      assertEqual(selection.toString(), selectedBefore, '点击复制按钮改变了文本选择')
+      assertEqual(button.getAttribute('aria-label'), '已复制')
+      var buttonAfter = button.getBoundingClientRect()
+      assert(Math.abs(buttonAfter.width - buttonBefore.width) <= 0.5 && Math.abs(buttonAfter.height - buttonBefore.height) <= 0.5, '已复制态改变了按钮尺寸')
+      assertEqual(window.getComputedStyle(button.querySelector('[data-dsh-md-copy-check]')).display, 'block', '已复制态应换成 ✓ 图标')
+      var overlaps = textRectsWithin(copyUserContainer).filter(function (rect) { return rectsOverlap(rect, buttonAfter) })
+      assertEqual(overlaps.length, 0, '已复制按钮遮挡正文')
+      assert(await waitFor(function () { return !button.hasAttribute('data-copied') }, 2500), '已复制反馈未复位')
+      selection.removeAllRanges()
+    })
+
+    await check('copy/助手消息：GitHub 观感——语言栏/换行控件隐藏，只留一个 hover/focus 显形的复制图标', async function () {
+      var calls = stubClipboard()
+      var root = settled.codeBlock
+      var language = settled.markdown.querySelector('[data-test-code-language]')
+      var wrapButton = settled.codeWrapButton
+      var copyButton = settled.codeCopyButton
+      var status = settled.markdown.querySelector('[data-test-code-status]')
+      var banner = settled.codeBanner
+
+      assert(root !== null && language !== null && wrapButton !== null && copyButton !== null, '代码块夹具缺失')
+      assert(language.getClientRects().length === 0, '语言标签应隐藏（不可渲染）')
+      assertEqual(window.getComputedStyle(wrapButton).display, 'none', '自动换行控件应隐藏')
+      assertEqual(window.getComputedStyle(status).display, 'none', '状态文本应隐藏')
+      assertEqual(banner.querySelectorAll('button').length, 2, '上游原有 2 个按钮（换行+复制）')
+      var visibleButtons = Array.prototype.filter.call(banner.querySelectorAll('button'), function (node) {
+        return window.getComputedStyle(node).display !== 'none'
+      })
+      assertEqual(visibleButtons.length, 1, '界面只应出现一个复制按钮')
+      assertEqual(visibleButtons[0], copyButton, '保留的应是复制按钮')
+      assertEqual(root.querySelectorAll('[data-dsh-md-copy]').length, 0, '助手消息不应有插件注入的复制按钮')
+      assertEqual(document.querySelector('[data-dsh-md-copy-layer]'), null, '不应存在浮动层')
+
+      // 无独立语言栏高度：root 高度 ≈ content 高度；banner 绝对定位到代码块右上角。
+      var rootRect = root.getBoundingClientRect()
+      var contentRect = root.querySelector('[data-code-block-content]').getBoundingClientRect()
+      assert(Math.abs(rootRect.height - contentRect.height) <= 1.5, '仍存在语言栏高度：root=' + rootRect.height + ' content=' + contentRect.height)
+      assertEqual(window.getComputedStyle(banner).position, 'absolute', 'banner 应为绝对定位的悬浮层')
+      assertEqual(window.getComputedStyle(settled.codeBannerWrap).display, 'contents', 'banner 外壳应退出文档流')
+      var bannerRect = banner.getBoundingClientRect()
+      assert(bannerRect.right <= rootRect.right + 0.5 && bannerRect.top >= rootRect.top - 0.5, 'banner 应位于代码块右上角')
+      var copyRect = copyButton.getBoundingClientRect()
+      assertEqual(Math.round(copyRect.width), 24)
+      assertEqual(Math.round(copyRect.height), 24)
+
+      // 默认隐藏；键盘聚焦复制按钮（:focus-within）显形；失焦隐藏。
+      assertEqual(window.getComputedStyle(copyButton).opacity, '0', '代码块未悬停/聚焦时复制图标应隐藏')
+      copyButton.focus()
+      assert(await waitFor(function () { return window.getComputedStyle(copyButton).opacity === '1' }, 800), '键盘聚焦代码块按钮后未显形')
+      copyButton.blur()
+      assert(await waitFor(function () { return window.getComputedStyle(copyButton).opacity === '0' }, 800), '失焦后复制图标未隐藏')
+
+      copyButton.click()
+      assert(await waitFor(function () { return calls.length > 0 }, 1000), '上游复制按钮点击后未触发复制')
+      assertEqual(calls[calls.length - 1], 'const x = 1', '助手代码块复制内容应等于代码原文')
+    })
+
+    function makeUserCodeFixture(text) {
+      var flow = el('div', { 'data-chat-flow-kind': 'user' })
+      var bubble = el('div', { 'data-message-bubble': '' })
+      var container = el('div', { 'data-dsh-md': 'user', class: 'dsh-md-user' })
+      container.innerHTML = api.renderUserMarkdown('```\n' + text + '\n```')
+      bubble.appendChild(container)
+      flow.appendChild(bubble)
+      stage.appendChild(flow)
+      api.decorateUserCode(container)
+      return container
+    }
+
+    function makeAssistantCodeFixture(text) {
+      var flow = el('div', { 'data-chat-flow-kind': 'assistant-step' })
+      var markdown = el('div', { 'data-text-interaction-source': '' })
+      var block = el('div', { class: 'md-code-block' })
+      var bannerWrap = el('div', { class: 'banner-wrap' })
+      var banner = el('div', { 'data-code-block-banner': '' })
+      var heading = el('div', { class: 'heading' })
+      heading.appendChild(el('span', null, 'bash'))
+      var actions = el('div', { class: 'actions' })
+      var wrapButton = el('button', { type: 'button', 'aria-label': '自动换行' }, 'wrap')
+      var copyButton = el('button', { type: 'button', 'aria-label': '复制' }, 'copy')
+      actions.append(wrapButton, copyButton)
+      banner.append(heading, actions)
+      bannerWrap.appendChild(banner)
+      var content = el('div', { 'data-code-block-content': '' })
+      var pre = el('pre')
+      var code = el('code')
+      code.textContent = text
+      pre.appendChild(code)
+      content.appendChild(pre)
+      block.append(bannerWrap, content)
+      markdown.appendChild(block)
+      flow.appendChild(markdown)
+      stage.appendChild(flow)
+      return { pre: pre, button: copyButton }
+    }
+
+    function assertCodeTextClear(textRoot, button, clipRect, label) {
+      var buttonRect = button.getBoundingClientRect()
+      var texts = clippedCodeTextRects(textRoot, clipRect)
+      assert(texts.length > 0, label + '：没有找到代码文本')
+      var overlaps = texts.filter(function (rect) { return rectsOverlap(rect, buttonRect) })
+      assertEqual(overlaps.length, 0, label + '：复制按钮与代码文字重叠（button=' + JSON.stringify(buttonRect) + '）')
+    }
+
+    function assertUserClear(container, label, expectScroll) {
+      var pre = container.querySelector('pre')
+      var button = container.querySelector('[data-dsh-md-copy="block"]')
+      var preRect = pre.getBoundingClientRect()
+      var buttonRect = button.getBoundingClientRect()
+      assertCodeTextClear(pre, button, preRect, label)
+      assert(buttonRect.left >= preRect.right - 0.5, label + '：按钮进入了代码滚动视口')
+      if (expectScroll) {
+        assert(pre.scrollWidth > pre.clientWidth + 1, label + '：长首行应保持横向滚动（scrollWidth > clientWidth）')
+        pre.scrollLeft = 30
+        assert(pre.scrollLeft > 0, label + '：横向滚动失效')
+        pre.scrollLeft = 0
+      } else {
+        assert(pre.scrollWidth <= pre.clientWidth + 1, label + '：短代码不应出现横向滚动')
+      }
+    }
+
+    function assertAssistantClear(fixture, label) {
+      var pre = fixture.pre
+      var preRect = pre.getBoundingClientRect()
+      var preStyle = window.getComputedStyle(pre)
+      assertCodeTextClear(pre, fixture.button, preRect, label)
+      assert(parseFloat(preStyle.paddingRight) >= 36, label + '：pre 右侧内边距不足以容纳复制按钮：' + preStyle.paddingRight)
+      assert(preStyle.whiteSpace !== 'pre', label + '：助手代码块应保持自动换行')
+      // hover/focus 才显形仍成立（键盘聚焦时可见）。
+      fixture.button.focus()
+      assertEqual(window.getComputedStyle(fixture.button).opacity, '1', label + '：聚焦后复制图标未显形')
+      fixture.button.blur()
+    }
+
+    var longCodeLine = 'const veryLong = "' + new Array(30).join('0123456789') + '"'
+
+    await check('copy/不遮挡·用户短块（ssh hostname@ip，窄气泡）', function () {
+      assertUserClear(makeUserCodeFixture('ssh hostname@ip'), '用户短块', false)
+    })
+
+    await check('copy/不遮挡·用户长首行（横向滚动保持）', function () {
+      assertUserClear(makeUserCodeFixture(longCodeLine), '用户长首行', true)
+    })
+
+    await check('copy/不遮挡·助手短块', function () {
+      assertAssistantClear(makeAssistantCodeFixture('ssh hostname@ip'), '助手短块')
+    })
+
+    await check('copy/不遮挡·助手长首行（默认换行）', function () {
+      assertAssistantClear(makeAssistantCodeFixture(longCodeLine), '助手长首行')
+    })
+
+    await check('copy/助手消息：行内代码没有复制入口/浮层，事件不产生任何复制行为', async function () {
+      var calls = stubClipboard()
+      var inlineRow = buildAssistantRow({ textInteractionSource: true, markdown: '助手行内 `dsh-graph` 代码' })
+      stage.appendChild(inlineRow.flow)
+      var beforeInline = inlineRow.markdown.innerHTML
+      var inlineCode = inlineRow.markdown.querySelector('code')
+      assert(inlineCode !== null)
+      assertEqual(inlineRow.markdown.querySelectorAll('[data-dsh-md-copy]').length, 0, '助手行内代码不应有复制按钮')
+      assertEqual(document.querySelector('[data-dsh-md-copy-layer]'), null)
+      inlineCode.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+      inlineCode.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))
+      inlineCode.focus()
+      inlineCode.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))
+      inlineCode.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      inlineCode.click()
+      await wait(80)
+      assertEqual(inlineRow.markdown.innerHTML, beforeInline, '助手行内代码 DOM 被改动')
+      assertEqual(calls.length, 0, '助手行内代码不应触发剪贴板写入')
+      assertEqual(document.querySelector('[data-dsh-md-copy-layer]'), null)
+    })
+
+    await check('copy/剪贴板 API 不可用时回退 execCommand 成功', async function () {
+      var originalClipboard = window.navigator.clipboard
+      Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: undefined })
+      var captured = null
+      var originalExec = document.execCommand
+      document.execCommand = function () {
+        var active = document.activeElement
+        captured = active !== null && active !== undefined ? active.value : null
+        return true
+      }
+      try {
+        var button = copyUserContainer.querySelector('[data-dsh-md-copy="block"]')
+        button.click()
+        assert(await waitFor(function () { return button.getAttribute('data-copied') === '1' }, 1500), '回退成功后缺少已复制反馈')
+        assertEqual(captured, 'const x = 1', 'execCommand 回退复制的不是代码原文')
+      } finally {
+        document.execCommand = originalExec
+        Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: originalClipboard })
+      }
     })
 
     await check('气泡/流式态（无 settled 属性）也有气泡外壳', function () {
@@ -726,12 +1095,12 @@
       assertEqual(window.getComputedStyle(settled.hidden).display, 'none', '折叠隐藏失效')
     })
 
-    await check('气泡/sticky 代码 banner 未被 transform/overflow 破坏', function () {
+    await check('气泡/代码块 GitHub 观感：banner 为绝对定位悬浮层，气泡根不裁剪', function () {
       var bannerStyle = window.getComputedStyle(banner)
       var rootStyle = window.getComputedStyle(settled.root)
-      assertEqual(bannerStyle.position, 'sticky', '代码 banner 不再是 sticky')
-      assertEqual(rootStyle.overflow, 'visible', '气泡根设置了 overflow（会破坏 sticky）')
-      assertEqual(rootStyle.transform, 'none', '气泡根设置了 transform（会破坏 sticky）')
+      assertEqual(bannerStyle.position, 'absolute', '代码 banner 应为绝对定位悬浮层（无语言栏）')
+      assertEqual(rootStyle.overflow, 'visible', '气泡根设置了 overflow（会裁剪复制按钮悬浮层）')
+      assertEqual(rootStyle.transform, 'none', '气泡根设置了 transform（会破坏固定/绝对悬浮层）')
     })
 
     await check('表格/宽表在气泡内滚动且页面不横向撑破', function () {
@@ -763,7 +1132,11 @@
         assertEqual(JSON.stringify(afterRows[index]), JSON.stringify(beforeRows[index]), '行容器布局被插件改动 #' + index)
       }
       var styleText = document.querySelector('style[data-plugin="dsh-markdown-session"]').textContent
-      assertEqual(styleText.indexOf('justify-content'), -1, '样式里仍向行容器注入 justify-content')
+      // 只约束「命中行容器」的规则：插件自己的 composer 工具栏允许有自己的 flex 布局。
+      var rowStyleRules = styleText.split('\n').filter(function (line) { return line.indexOf('[data-chat-flow-kind=') >= 0 && line.indexOf('button') < 0 })
+      for (var rowIndex = 0; rowIndex < rowStyleRules.length; rowIndex++) {
+        assertEqual(rowStyleRules[rowIndex].indexOf('justify-content'), -1, '样式里仍向行容器注入 justify-content: ' + rowStyleRules[rowIndex])
+      }
       // 右/左对齐来自上游结构（用户行块级满宽 + align-items:flex-end；助手根在 .body 内左起）。
       var bubbleRect = bubble.getBoundingClientRect()
       var userRowRect = userFlow.getBoundingClientRect()
@@ -780,8 +1153,15 @@
       assert(user.ratio >= 4.5, '浅色用户气泡对比度不足：' + user.ratio.toFixed(2))
       assert(settledLight.ratio >= 4.5, '浅色落定助手气泡对比度不足：' + settledLight.ratio.toFixed(2))
       assert(streamingLight.ratio >= 4.5, '浅色流式气泡对比度不足：' + streamingLight.ratio.toFixed(2))
+      // 复制图标（按钮前景 vs 代码块底色）在浅色主题下也必须可读（用户 + 助手）。
+      var lightCopyButton = copyUserContainer.querySelector('[data-dsh-md-copy="block"]')
+      var lightCopy = textContrast(lightCopyButton, copyUserContainer.querySelector('.dsh-md-copy-block'))
+      var lightAssistantCopy = textContrast(settled.codeCopyButton, settled.codeBlock)
+      assert(lightCopy.ratio >= 4.5, '浅色用户代码块复制按钮对比度不足：' + lightCopy.ratio.toFixed(2))
+      assert(lightAssistantCopy.ratio >= 4.5, '浅色助手代码块复制按钮对比度不足：' + lightAssistantCopy.ratio.toFixed(2))
       window.__lightContrast = user.ratio
       window.__assistantLightContrast = Math.min(settledLight.ratio, streamingLight.ratio)
+      window.__copyLightContrast = Math.min(lightCopy.ratio, lightAssistantCopy.ratio)
     })
 
     await check('气泡/深色主题可读（用户与助手、流式与落定）', function () {
@@ -792,10 +1172,16 @@
       assert(user.ratio >= 4.5, '深色用户气泡对比度不足：' + user.ratio.toFixed(2))
       assert(settledDark.ratio >= 4.5, '深色落定助手气泡对比度不足：' + settledDark.ratio.toFixed(2))
       assert(streamingDark.ratio >= 4.5, '深色流式气泡对比度不足：' + streamingDark.ratio.toFixed(2))
+      var darkCopyButton = copyUserContainer.querySelector('[data-dsh-md-copy="block"]')
+      var darkCopy = textContrast(darkCopyButton, copyUserContainer.querySelector('.dsh-md-copy-block'))
+      var darkAssistantCopy = textContrast(settled.codeCopyButton, settled.codeBlock)
+      assert(darkCopy.ratio >= 4.5, '深色用户代码块复制按钮对比度不足：' + darkCopy.ratio.toFixed(2))
+      assert(darkAssistantCopy.ratio >= 4.5, '深色助手代码块复制按钮对比度不足：' + darkAssistantCopy.ratio.toFixed(2))
       window.__darkContrast = {
         user: user.ratio,
         assistant: Math.min(settledDark.ratio, streamingDark.ratio),
       }
+      window.__copyDarkContrast = Math.min(darkCopy.ratio, darkAssistantCopy.ratio)
       document.body.removeAttribute('data-ds-dark-theme')
     })
 
@@ -828,6 +1214,12 @@
       assertEqual(document.documentElement.getAttribute('data-dsh-md-session'), null, '根属性未移除')
       assert(document.querySelector('style[data-plugin="dsh-markdown-session"]') === null, '样式未移除')
       assertEqual(ctx.slot, null, '槽注册未撤销')
+      // 复制能力：按钮/包裹层全部移除，用户消息 DOM 恢复注入前形态；行内代码从未被触碰。
+      assertEqual(document.querySelector('[data-dsh-md-copy-layer]'), null, '不应存在复制浮动层')
+      assertEqual(copyUserContainer.querySelectorAll('[data-dsh-md-copy]').length, 0, '复制按钮未移除')
+      assertEqual(copyUserContainer.innerHTML, copyUserSnapshot, '用户消息 DOM 未还原为注入前形态')
+      assertEqual(copyUserContainer.querySelectorAll('[data-dsh-md-copy-inline], [data-dsh-md-copy-block]').length, 0, '包裹层未拆除')
+      assertEqual(copyUserContainer.querySelector('p > code') !== null, true, '行内代码原始结构应保持不变')
       assertEqual(window.__second.markdown.textContent, '新消息 <b>粗</b>', '已替换内容未还原')
       var after = buildAssistantRow({ textInteractionSource: true, literalHtml: '卸载后 <b>不应处理</b>' })
       stage.appendChild(after.flow)
@@ -848,6 +1240,8 @@
       xssPayloads: payloads.length,
       lightContrast: window.__lightContrast,
       assistantLightContrast: window.__assistantLightContrast,
+      copyLightContrast: window.__copyLightContrast,
+      copyDarkContrast: window.__copyDarkContrast,
       darkContrast: window.__darkContrast,
       results: results,
     }

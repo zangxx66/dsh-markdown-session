@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>dsh-markdown-session 代码复制按钮视觉 fixture</title>
+<style>
+  /* 近似复刻 DSH 主题变量（取自 ui-theme design-platform.css）。 */
+  :root {
+    --dsh-chat-content-width: 748px;
+    --dsh-content-font-size: 14px;
+    --dsh-content-font-delta: 0px;
+    --dsw-radius-xl: 20px;
+    --dsw-radius-md: 8px;
+    --dsw-radius-sm: 4px;
+    --ds-font-family-code: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --dsw-alias-bg-base: rgb(255, 255, 255);
+    --dsw-alias-label-primary: rgb(15, 17, 21);
+    --dsw-alias-label-secondary: rgb(97, 102, 107);
+    --dsw-alias-markdown-code-block: rgb(249, 250, 251);
+    --dsw-alias-markdown-inline-code: rgb(250, 250, 250);
+    --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
+    --dsw-alias-border-l2: rgba(0, 0, 0, 0.1);
+    --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
+    --dsw-alias-state-business-primary: rgb(65, 118, 230);
+    --dsw-specific-bubble: rgb(237, 243, 254);
+  }
+  body[data-ds-dark-theme] {
+    --dsw-alias-bg-base: rgb(21, 21, 23);
+    --dsw-alias-label-primary: rgb(249, 250, 251);
+    --dsw-alias-label-secondary: rgb(207, 211, 214);
+    --dsw-alias-markdown-code-block: rgb(27, 27, 28);
+    --dsw-alias-markdown-inline-code: rgb(41, 41, 41);
+    --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
+    --dsw-alias-border-l2: rgba(255, 255, 255, 0.12);
+    --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+    --dsw-specific-bubble: rgb(44, 44, 46);
+  }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--dsw-alias-bg-base);
+    color: var(--dsw-alias-label-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: var(--dsh-content-font-size);
+    line-height: 22px;
+    padding: 24px 0 48px;
+  }
+  .page { max-width: 748px; margin: 0 auto; padding: 0 16px; }
+  .note { margin: 0 0 18px; padding: 8px 12px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-secondary); font-size: 12px; }
+  .section-label { margin: 22px 0 8px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+  [data-chat-flow-kind="user"] { display: block; margin: 12px 0; }
+  [data-chat-flow-kind="user"] > div { display: flex; flex-direction: column; align-items: flex-end; width: 100%; }
+  [data-chat-flow-kind="user"] [data-message-bubble] { max-width: min(calc(var(--dsh-chat-content-width) * 0.72), 82%); }
+  [data-message-bubble] {
+    background: var(--dsw-specific-bubble);
+    border-radius: var(--dsw-radius-xl);
+    max-width: 100%;
+    padding: 10px 16px;
+    color: var(--dsw-alias-label-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  [data-chat-flow-kind="assistant-step"] { display: flex; flex-direction: column; margin: 12px 0; }
+  [data-slot] { display: contents; }
+  .assist-root { display: flex; flex-direction: column; }
+  .assist-body { display: flex; flex-direction: column; gap: 16px; }
+  .markdown { overflow-wrap: anywhere; min-width: 0; }
+  /* 上游 CodeBlock / CodeToolbar 的最小结构近似。 */
+  .md-code-block { position: relative; margin: 16px 0; border-radius: 8px; background: var(--dsw-alias-markdown-code-block); }
+  .md-code-block .banner-wrap { position: sticky; top: 0; z-index: 6; background: var(--dsw-alias-bg-base); }
+  .md-code-block [data-code-block-banner] { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px; background: var(--dsw-alias-markdown-code-block); font-size: 11px; line-height: 18px; }
+  .md-code-block [data-code-block-banner] button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--dsw-alias-label-secondary); }
+  .md-code-block pre { margin: 0; padding: 16px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; background: var(--dsw-alias-markdown-code-block); }
+  /* 视觉 fixture 专用：正常使用中按钮只在 hover/focus 时显形；
+     截图无法悬停，这里强制显形仅用于展示按钮外观（生产 CSS 不含这条）。 */
+  html[data-dsh-md-session="on"] [data-dsh-md-copy] { opacity: 1 !important; pointer-events: auto !important; }
+  html[data-dsh-md-session="on"] [data-chat-flow-kind="assistant-step"] [data-code-block-banner] > :last-child > button:last-of-type { opacity: 1 !important; pointer-events: auto !important; }
+</style>
+</head>
+<body>
+<div id="stage" class="page"></div>
+<script>
+  window.__ModuleLoader__ = { load(registration) { window.__registration = registration } }
+  // 截图里展示「已复制」反馈：注入剪贴板桩，避免 headless 剪贴板权限失败。
+  try {
+    Object.defineProperty(window.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText() { return Promise.resolve() } },
+    })
+  } catch (error) { /* 已有不可重定义属性时跳过反馈展示 */ }
+</script>
+<script src="../../client.js"></script>
+<script>
+  (function () {
+    'use strict'
+    var params = new URLSearchParams(location.search)
+    if (params.get('theme') === 'dark') document.body.setAttribute('data-ds-dark-theme', '')
+
+    var fakeReact = {
+      createElement: function (type, props) { return { type: type, props: props || {} } },
+      useMemo: function (factory) { return factory() },
+      useRef: function (value) { return { current: value } },
+      useState: function (value) { return [value, function () {}] },
+      useEffect: function () {},
+    }
+    var plugin = window.__registration.factory(function (specifier) {
+      if (specifier === 'react') return fakeReact
+      throw new Error('未声明的 require: ' + specifier)
+    })
+    var api = plugin.__test
+    plugin.apply({
+      slots: {
+        inject: function (name, callback) { var d = callback(); return d },
+        register: function () { return function () {} },
+      },
+      effect: function (callback) { var d = callback(); return d },
+      get: function () { return undefined },
+    })
+
+    var stage = document.getElementById('stage')
+
+    function sectionLabel(text) {
+      var label = document.createElement('div')
+      label.className = 'section-label'
+      label.textContent = text
+      stage.appendChild(label)
+    }
+
+    function copyIcon() {
+      return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
+    }
+
+    sectionLabel('用户消息 · GitHub 观感：无语言栏，仅 hover/聚焦时右上角一个复制图标；行内代码无复制入口')
+    var userFlow = document.createElement('div')
+    userFlow.setAttribute('data-chat-flow-kind', 'user')
+    var userColumn = document.createElement('div')
+    var userBubble = document.createElement('div')
+    userBubble.setAttribute('data-message-bubble', '')
+    var userBody = document.createElement('div')
+    userBody.setAttribute('data-dsh-md', 'user')
+    userBody.className = 'dsh-md-user'
+    userBody.innerHTML = api.renderUserMarkdown([
+      '行内代码 `npm run build` 只有普通样式，不再有复制按钮。',
+      '',
+      '```javascript',
+      'const copied = writeText(code)',
+      'await copied',
+      '```',
+    ].join('\n'))
+    api.decorateUserTables(userBody, { table: 'Markdown 表格' })
+    userBubble.appendChild(userBody)
+    userColumn.appendChild(userBubble)
+    userFlow.appendChild(userColumn)
+    stage.appendChild(userFlow)
+    api.decorateUserCode(userBody)
+
+    // 真机反馈场景：窄气泡单行代码块 ssh hostname@ip —— 复制图标不得盖住末尾的 ip。
+    var narrowFlow = document.createElement('div')
+    narrowFlow.setAttribute('data-chat-flow-kind', 'user')
+    var narrowColumn = document.createElement('div')
+    var narrowBubble = document.createElement('div')
+    narrowBubble.setAttribute('data-message-bubble', '')
+    var narrowBody = document.createElement('div')
+    narrowBody.setAttribute('data-dsh-md', 'user')
+    narrowBody.className = 'dsh-md-user'
+    narrowBody.innerHTML = api.renderUserMarkdown('```\nssh hostname@ip\n```')
+    narrowBubble.appendChild(narrowBody)
+    narrowColumn.appendChild(narrowBubble)
+    narrowFlow.appendChild(narrowColumn)
+    stage.appendChild(narrowFlow)
+    api.decorateUserCode(narrowBody)
+
+    sectionLabel('助手消息 · 同一观感：上游语言栏/自动换行隐藏，只留复制图标（插件不改写 DOM）')
+    var assistantFlow = document.createElement('div')
+    assistantFlow.setAttribute('data-chat-flow-kind', 'assistant-step')
+    var anchor = document.createElement('div')
+    anchor.setAttribute('data-slot', 'conversation.chat.node')
+    var root = document.createElement('div')
+    root.className = 'assist-root'
+    var body = document.createElement('div')
+    body.className = 'assist-body'
+    var markdown = document.createElement('div')
+    markdown.className = 'markdown'
+    markdown.setAttribute('data-text-interaction-source', '')
+    markdown.innerHTML = api.renderUserMarkdown('助手消息里的行内代码 `dsh-markdown-session` 也没有复制入口。')
+
+    var block = document.createElement('div')
+    block.className = 'md-code-block'
+    var bannerWrap = document.createElement('div')
+    bannerWrap.className = 'banner-wrap'
+    var banner = document.createElement('div')
+    banner.setAttribute('data-code-block-banner', '')
+    var heading = document.createElement('div')
+    heading.className = 'heading'
+    var language = document.createElement('span')
+    language.textContent = 'javascript'
+    heading.appendChild(language)
+    var actions = document.createElement('div')
+    actions.className = 'actions'
+    var wrapButton = document.createElement('button')
+    wrapButton.setAttribute('type', 'button')
+    wrapButton.setAttribute('aria-label', '自动换行')
+    wrapButton.textContent = 'wrap'
+    var copyButton = document.createElement('button')
+    copyButton.setAttribute('type', 'button')
+    copyButton.setAttribute('aria-label', '复制')
+    copyButton.innerHTML = copyIcon()
+    actions.appendChild(wrapButton)
+    actions.appendChild(copyButton)
+    banner.appendChild(heading)
+    banner.appendChild(actions)
+    bannerWrap.appendChild(banner)
+    var content = document.createElement('div')
+    content.setAttribute('data-code-block-content', '')
+    content.innerHTML = '<pre><code>const upstream = true</code></pre>'
+    block.appendChild(bannerWrap)
+    block.appendChild(content)
+    markdown.appendChild(block)
+
+    body.appendChild(markdown)
+    root.appendChild(body)
+    anchor.appendChild(root)
+    assistantFlow.appendChild(anchor)
+    stage.appendChild(assistantFlow)
+
+    // 展示「✓ 已复制」反馈：定时重复点击用户代码块按钮，保证截图时反馈仍在（1.4s 会复位）。
+    var blockButton = userBody.querySelector('[data-dsh-md-copy="block"]')
+    if (blockButton !== null) {
+      blockButton.click()
+      setInterval(function () { blockButton.click() }, 800)
+    }
+  }())
+</script>
+</body>
+</html>
