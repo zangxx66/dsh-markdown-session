@@ -149,10 +149,10 @@ npm test        # 构建 + node:test（单元 + 真浏览器 E2E）
 - 极端情况下 React 重新渲染 settled 消息会覆盖后处理结果，下一个观察周期会重新处理。
 - 空内容 / 折叠思考 / 仅 tool-call 的 step 保留 26px 透明恒定几何（无可见气泡，但占位）；这是「布局不突变」的代价，用来换掉流式跟随失效。
 - 真机验收已完成（0.1.0）：用户侧 Markdown/HTML、助手侧跨节点 HTML、XSS 不弹窗、禁用可逆，以及「后台任务 + 多轮交错 + 长回复」下的流式跟随，均在真实 DSH Web GUI 上目视确认。
-- 输入框格式工具栏 / Write / Preview 的真机目视验收**尚未完成**（当前 profile 的 `dsh-markdown-session` 仍软链到主工作区，工单分支代码未装进运行中的 GUI）。现有证据是 `test/fixtures/preview.html` 的无头 Chrome 全量用例（23 条断言）+ 十张截图；请按「需人工手测的步骤」在真机过一遍。工具栏与预览面板的 `position:absolute` 依赖上游 composer 卡片不裁剪浮层（该锚点本就是上游 popover 的宿主），若真机出现裁剪需改为 portal；让位依赖 `[data-input-scroll]` 仍是编辑器滚动盒、附件容器仍在 overlay 之后与滚动盒之前（上游结构改名会触发「测不到盒子 → 静默关闭」）。
+- 输入框格式工具栏 / Write / Preview 已完成负责人真机目视验收（0.2.0）。自动化证据是 `test/fixtures/preview.html` 的无头 Chrome 全量用例（23 条断言）+ 十张截图；「需人工手测的步骤」保留作回归参考。工具栏与预览面板的 `position:absolute` 依赖上游 composer 卡片不裁剪浮层（该锚点本就是上游 popover 的宿主），若真机出现裁剪需改为 portal；让位依赖 `[data-input-scroll]` 仍是编辑器滚动盒、附件容器仍在 overlay 之后与滚动盒之前（上游结构改名会触发「测不到盒子 → 静默关闭」）。
 - **无选区插入的是「空标记对」，不是占位文本**：上游 `InputActions` 只提供 `captureInsertion`（读选区）与 `insertText`（替换 revision 守卫过的区间），没有设置选区的 API（`SessionInput.focus()` 只恢复编辑器自己记住的 selection），所以「插入占位并选中占位」这条路走不通；改为插入 `**|**` / `*|*` / `` `|` `` / `[|](url)` 这类空标记对（GitHub 粗体按钮同款体验），光标就位、直接打字即可。代价：无选区插入是**两个撤销步骤**（撤销需按两次），且链接的 `(url)` 需要用户手动替换成真实地址。
 - `@` 引用卡片在草稿里占 1 个 detect 字符、在草稿文本里占整段 `clipboardText`；插件在两套坐标间换算，但**跨卡片选区**的行前缀/包裹会被拒绝（否则会替换掉卡片本体），只 warn 一次。
-- 代码复制按钮的真机目视验收**尚未完成**（运行中 profile 仍软链主工作区）。自动化证据是 DOM 桩单测 + 无头 Chrome E2E（70 checks）+ CDP 真实指针/键盘路径与 `test/artifacts/copy-buttons-{light,dark}.png`。助手代码块的 GitHub 改造依赖上游语义结构（块根 `.md-code-block` + `data-code-block-banner` 的最后一个 button 是复制按钮 + 块根有 `data-code-block-content` 直接子元素）；上游若调整 toolbar 顺序，最坏情况是复制按钮被隐藏（不会出现两个），届时需同步更新选择器。
+- 代码复制按钮已完成负责人真机目视验收（0.2.0）。自动化证据是 DOM 桩单测 + 无头 Chrome E2E（70 checks）+ CDP 真实指针/键盘路径与 `test/artifacts/copy-buttons-{light,dark}.png`。助手代码块的 GitHub 改造依赖上游语义结构（块根 `.md-code-block` + `data-code-block-banner` 的最后一个 button 是复制按钮 + 块根有 `data-code-block-content` 直接子元素）；上游若调整 toolbar 顺序，最坏情况是复制按钮被隐藏（不会出现两个），届时需同步更新选择器。
 
 ## 第三方
 

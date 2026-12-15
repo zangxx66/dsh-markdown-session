@@ -24,7 +24,7 @@ Renders DSH conversation messages as chat-app bubbles: both user-sent and assist
 - **可逆卸载**：禁用插件后移除样式、根属性、MutationObserver，并把已替换的 HTML 还原成字面文本。
 
 - 详细说明 / Full docs：[`plugins/dsh-markdown-session/README.md`](plugins/dsh-markdown-session/README.md)
-- npm：[dsh-markdown-session](https://www.npmjs.com/package/dsh-markdown-session) · 最新版本 `0.1.0`（已发布，含流式跟随修复）
+- npm：[dsh-markdown-session](https://www.npmjs.com/package/dsh-markdown-session) · npm 最新已发布 `0.1.0`；仓库 `master` 最新版本 `0.2.0`（含输入框格式工具栏与代码块复制）
 
 ### 安装 / Install
 
@@ -64,7 +64,7 @@ npm test        # 构建 + node:test（单元 + 无头 Chrome E2E）
 
 ## 目标看板
 
-本工作区用 dsh-graph 管理目标与版本，数据在 `.dsh-graph/`（不入 git）。当前版本 `v0.1.0` 下有两个已交付目标：`g-001`（初版渲染/气泡/XSS 能力）与 `g-002`（修复流式输出时视图卡在上一条、不跟随的严重 bug）。
+本工作区用 dsh-graph 管理目标与版本，数据在 `.dsh-graph/`（不入 git）。当前版本 `v0.2.0` 有三个已交付目标：`g-003`（输入框 Write/Preview 切换）、`g-004`（Markdown 格式工具栏）、`g-005`（代码块复制按钮）；`v0.1.0` 下的 `g-001`（初版渲染/气泡/XSS 能力）与 `g-002`（修复流式输出时视图卡在上一条、不跟随的严重 bug）已包含在历史中。
 
 ## 许可证 / License
 
