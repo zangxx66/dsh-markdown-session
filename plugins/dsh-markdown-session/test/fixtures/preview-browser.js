@@ -457,6 +457,31 @@ function boot() {
     '按 <kbd>Enter</kbd> 发送',
   ].join('\n')
 
+  /* 0.4.1-alpha.1 排版样例（截图 + 样式同源断言专用；比 SAMPLE 短，完整落在预览面板内）：
+     标题/段落/粗体/链接/嵌套有序列表/松散列表/引用/行内代码/图片各一份。 */
+  var TYPOGRAPHY_SAMPLE = [
+    '# 标题字重 500',
+    '',
+    '段落 12px：正文 **粗体 500**、`行内代码` 与 [链接](https://example.com)。',
+    '',
+    '- 无序项一',
+    '  - 嵌套无序',
+    '- 无序项二',
+    '',
+    '1. 有序一',
+    '    1. alpha 级',
+    '        1. roman 级',
+    '2. 有序二',
+    '',
+    '- 松散项一',
+    '',
+    '- 松散项二',
+    '',
+    '> 引用：圆头竖线覆盖文字高度。',
+    '',
+    '![示例图](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAAAwCAIAAAAZy+Y5AAAAeElEQVR42u3aQQ0AIAwEwVrDFFprAFTwwAVNyiSr4OZ7keuocWECwAIswAIswAIswIAFWIAFWID1FHjMrcIAAwYMGDBgARZgARZgwIABAwYMGLAAC7AAAwYMGDBgwIDVC1helQIswAIswIBNAFiABViABViABfijLrNTmhsfCE8uAAAAAElFTkSuQmCC)',
+  ].join('\n')
+
   /* ------------------------------------------------------------------ */
   /* 截图模式                                                            */
   /* ------------------------------------------------------------------ */
@@ -478,7 +503,9 @@ function boot() {
   }
 
   if (query.get('mode') === 'preview') {
-    var previewDraft = query.get('empty') === '1' ? '   ' : (query.get('short') === '1' ? '一行**粗体**草稿' : SAMPLE)
+    // 排版样例截图：放宽夹具的正文最大高度，让引用/图片等新样例完整落在面板内（不改变测试模式几何）。
+    if (query.get('typography') === '1') document.documentElement.style.setProperty('--dsh-composer-text-max-height', '560px')
+    var previewDraft = query.get('empty') === '1' ? '   ' : (query.get('short') === '1' ? '一行**粗体**草稿' : (query.get('typography') === '1' ? TYPOGRAPHY_SAMPLE : SAMPLE))
     syncDraft(previewDraft)
     flushAll()
     if (query.get('attachments') === '1') syncLayoutWithAttachments(true)
@@ -951,7 +978,7 @@ function boot() {
     flushAll()
   })
 
-  check('预览样式与消息渲染同源（表格边框 / 代码块背景 / 链接下划线）', function () {
+  check('预览样式与消息渲染同源（表格边框 / 代码块背景 / 链接下划线 / 0.4.1 typography）', function () {
     var body = previewNode().querySelector('[data-dsh-md-preview-body]')
     var style = window.getComputedStyle(body.querySelector('table'))
     assertEqual(style.borderCollapse, 'collapse', '表格必须 collapse')
@@ -961,6 +988,46 @@ function boot() {
     assert(pre.backgroundColor !== '' && pre.backgroundColor !== 'rgba(0, 0, 0, 0)', '代码块必须有背景色')
     var link = window.getComputedStyle(body.querySelector('a'))
     assert(link.textDecoration.indexOf('underline') >= 0, '链接必须带下划线')
+    // 0.4.1-alpha.1 MarkdownText typography：shared 选择器同时对 Preview 生效。
+    assertEqual(link.textDecorationStyle, 'solid', '链接必须为实线下划线')
+    assertEqual(link.textDecorationThickness, '1.5px', '链接下划线粗细必须为 1.5px')
+    assertEqual(link.textUnderlineOffset, '3px', '链接下划线偏移必须为 3px')
+    assertEqual(link.fontWeight, '500', '链接字重必须为 500')
+    assertEqual(link.color, window.getComputedStyle(body.querySelector('p')).color, '链接必须继承文字颜色')
+    assertEqual(window.getComputedStyle(body.querySelector('strong')).fontWeight, '500', '粗体字重必须为 500')
+    assertEqual(window.getComputedStyle(body.querySelector('h1')).fontWeight, '500', '标题字重必须为 500')
+    assertEqual(window.getComputedStyle(body.querySelector('p')).marginTop, '12px', '段落间距必须为 12px')
+    var code = window.getComputedStyle(body.querySelector(':not(pre) > code'))
+    assertEqual(code.display, 'inline', '行内代码必须 display:inline')
+    assertEqual(code.borderTopWidth, '0px', '行内代码不得有边框')
+    assertEqual(code.paddingTop, '2px', '行内代码 padding-top 必须为 2px')
+    assertEqual(code.paddingLeft, '5px', '行内代码 padding-left 必须为 5px')
+    assertEqual(code.boxDecorationBreak || code.webkitBoxDecorationBreak, 'clone', '行内代码必须 box-decoration-break:clone')
+  })
+
+  check('预览 0.4.1 typography 细节：引用竖线 / 嵌套有序列表 / 松散列表 / 图片描边', function () {
+    syncDraft(TYPOGRAPHY_SAMPLE)
+    flushAll()
+    var body = previewNode().querySelector('[data-dsh-md-preview-body]')
+    var quote = body.querySelector('blockquote')
+    assert(quote !== null, '排版样例缺少引用块')
+    assertEqual(window.getComputedStyle(quote).paddingLeft, '16px', '引用块 padding-left 必须为 16px')
+    var bar = window.getComputedStyle(quote, '::before')
+    assertEqual(bar.width, '3px', '引用竖线宽度必须为 3px')
+    assertEqual(bar.borderTopLeftRadius, '999px', '引用竖线必须为圆头')
+    assertEqual(bar.backgroundColor, 'rgb(207, 211, 214)', '引用竖线必须取 --dsw-alias-markdown-quote-bar')
+    assertEqual(window.getComputedStyle(body.querySelector('ol ol')).listStyleType, 'lower-alpha', '二级有序列表必须为 lower-alpha')
+    assertEqual(window.getComputedStyle(body.querySelector('ol ol ol')).listStyleType, 'lower-roman', '三级有序列表必须为 lower-roman')
+    var looseItems = body.querySelectorAll('ul:has(> li > p) > li')
+    assertEqual(looseItems.length, 2, '排版样例缺少松散列表')
+    assertEqual(window.getComputedStyle(looseItems[1]).marginTop, '12px', '松散列表项间间距必须为 12px')
+    var tightItems = body.querySelectorAll(':not(:has(> li > p)) > li')
+    assert(tightItems.length >= 2, '排版样例缺少紧凑列表')
+    assertEqual(window.getComputedStyle(body.querySelector('ul > li:nth-child(2)')).marginTop, '4px', '紧凑列表项间距必须为 4px')
+    var img = window.getComputedStyle(body.querySelector('img'))
+    assert(img.boxShadow.indexOf('0.5px') >= 0, '图片必须带 0.5px 细描边：' + img.boxShadow)
+    syncDraft(SAMPLE)
+    flushAll()
   })
 
   check('Preview → Write：草稿逐字符一致、焦点回到编辑器、工具栏与让位恢复', function () {

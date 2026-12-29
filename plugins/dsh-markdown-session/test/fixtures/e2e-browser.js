@@ -695,6 +695,80 @@
       assertEqual(typeof ctx.slot.component, 'function', '槽组件')
     })
 
+    await check('user-markdown/0.4.1 typography：字重 500 / 链接 / 段落 / 列表 / 引用竖线 / 行内代码 / 图片描边', function () {
+      var flow = el('div', { 'data-chat-flow-kind': 'user' })
+      var column = el('div')
+      var bubble = el('div', { 'data-message-bubble': '' })
+      var body = el('div', { 'data-dsh-md': 'user', class: 'dsh-md-user' })
+      body.innerHTML = api.renderUserMarkdown([
+        '## 标题 **加粗**',
+        '',
+        '第一段有 **strong**、`code` 与 [链接](https://example.com)。',
+        '',
+        '第二段：段落间距 12px。',
+        '',
+        '- 无序项一',
+        '  - 嵌套无序',
+        '- 无序项二',
+        '',
+        '1. 有序一',
+        '    1. alpha 级',
+        '        1. roman 级',
+        '2. 有序二',
+        '',
+        '- 松散项一',
+        '',
+        '- 松散项二',
+        '',
+        '> 引用：圆头竖线覆盖文字高度。',
+        '',
+        '![示例图](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAAAwCAIAAAAZy+Y5AAAAeElEQVR42u3aQQ0AIAwEwVrDFFprAFTwwAVNyiSr4OZ7keuocWECwAIswAIswAIswIAFWIAFWID1FHjMrcIAAwYMGDBgARZgARZgwIABAwYMGLAAC7AAAwYMGDBgwIDVC1helQIswAIswIBNAFiABViABViABfijLrNTmhsfCE8uAAAAAElFTkSuQmCC)',
+      ].join('\n'))
+      bubble.appendChild(body)
+      column.appendChild(bubble)
+      flow.appendChild(column)
+      stage.appendChild(flow)
+      var styleOf = function (node) { return window.getComputedStyle(node) }
+      assertEqual(styleOf(body.querySelector('strong')).fontWeight, '500', '用户消息 strong 字重必须为 500')
+      assertEqual(styleOf(body.querySelector('h2')).fontWeight, '500', '用户消息标题字重必须为 500')
+      var link = styleOf(body.querySelector('a'))
+      assertEqual(link.color, styleOf(body.querySelector('p')).color, '用户消息链接必须继承文字颜色')
+      assertEqual(link.fontWeight, '500', '用户消息链接字重必须为 500')
+      assertEqual(link.textDecorationStyle, 'solid', '用户消息链接必须为实线下划线')
+      assertEqual(link.textDecorationThickness, '1.5px', '用户消息链接下划线粗细必须为 1.5px')
+      assertEqual(link.textUnderlineOffset, '3px', '用户消息链接下划线偏移必须为 3px')
+      var paragraphs = body.querySelectorAll('p')
+      assert(paragraphs.length >= 2, '用户消息样例缺少段落')
+      assertEqual(styleOf(paragraphs[0]).marginBottom, '12px', '用户消息段落间距必须为 12px')
+      assertEqual(styleOf(body.querySelectorAll('ul, ol')[0]).paddingLeft, '24px', '用户消息列表 padding-left 必须为 24px')
+      var items = body.querySelectorAll('ul > li')
+      assertEqual(styleOf(items[0]).paddingInlineStart, '4px', '用户消息 li padding-inline-start 必须为 4px')
+      assertEqual(styleOf(body.querySelector('ol ol')).listStyleType, 'lower-alpha', '用户消息二级有序列表必须为 lower-alpha')
+      assertEqual(styleOf(body.querySelector('ol ol ol')).listStyleType, 'lower-roman', '用户消息三级有序列表必须为 lower-roman')
+      var looseItems = body.querySelectorAll('ul:has(> li > p) > li')
+      assertEqual(looseItems.length, 2, '用户消息样例缺少松散列表')
+      assertEqual(styleOf(looseItems[1]).marginTop, '12px', '用户消息松散列表项间距必须为 12px')
+      var tightItems = body.querySelectorAll(':not(:has(> li > p)) > li')
+      assert(tightItems.length >= 2, '用户消息样例缺少紧凑列表')
+      assertEqual(styleOf(body.querySelector('ul > li:nth-child(2)')).marginTop, '4px', '用户消息紧凑列表项间距必须为 4px')
+      var quote = body.querySelector('blockquote')
+      assertEqual(styleOf(quote).paddingLeft, '16px', '用户消息引用块 padding-left 必须为 16px')
+      var bar = window.getComputedStyle(quote, '::before')
+      assertEqual(bar.width, '3px', '用户消息引用竖线宽度必须为 3px')
+      assertEqual(bar.borderTopLeftRadius, '999px', '用户消息引用竖线必须为圆头')
+      assertEqual(bar.backgroundColor, 'rgb(207, 211, 214)', '用户消息引用竖线必须取 --dsw-alias-markdown-quote-bar')
+      var code = styleOf(body.querySelector(':not(pre) > code'))
+      assertEqual(code.display, 'inline', '用户消息行内代码必须 display:inline')
+      assertEqual(code.borderTopWidth, '0px', '用户消息行内代码不得有边框')
+      assertEqual(code.paddingTop, '2px', '用户消息行内代码 padding-top 必须为 2px')
+      assertEqual(code.paddingLeft, '5px', '用户消息行内代码 padding-left 必须为 5px')
+      assertEqual(code.boxDecorationBreak || code.webkitBoxDecorationBreak, 'clone', '用户消息行内代码必须 box-decoration-break:clone')
+      assert(styleOf(body.querySelector('img')).boxShadow.indexOf('0.5px') >= 0, '用户消息图片必须带 0.5px 细描边')
+      assertEqual(styleOf(body).getPropertyValue('text-spacing-trim'), 'trim-start', '用户消息容器必须 text-spacing-trim:trim-start')
+      assertEqual(styleOf(body).getPropertyValue('line-break'), 'strict', '用户消息容器必须 line-break:strict')
+      flow.remove()
+    })
+
     /* ---- 2.5 代码块复制按钮（GitHub 观感；行内代码没有复制入口） ---- */
     var copyUserContainer = null
     var copyUserBubble = null

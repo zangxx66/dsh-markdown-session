@@ -429,6 +429,85 @@ test('样式不含 transform / 不针对工具卡与思考块；助手代码块�
   assert.ok(css.includes('--dsw-alias-markdown-code-block'))
 })
 
+test('用户消息与 Preview 共享排版：对齐上游 0.4.1-alpha.1 MarkdownText typography', () => {
+  const { session } = createSession()
+  const css = session.CSS
+  const rules = css.split('\n')
+  const prefix = 'html[data-dsh-md-session="on"] :is([data-dsh-md="user"],[data-dsh-md-preview])'
+  const rule = (selector) => rules.find((line) => line.startsWith(prefix + (selector ? ' ' + selector : '') + '{'))
+  // 两侧共用同一组共享选择器：旧的用户/预览镜像规则不得残留。
+  for (const gone of [
+    '[data-message-bubble] [data-dsh-md="user"] p{',
+    '[data-message-bubble] [data-dsh-md="user"] a{',
+    '[data-dsh-md-preview] p{',
+    '[data-dsh-md-preview] a{',
+  ]) {
+    assert.equal(css.includes(gone), false, '旧镜像规则未清理: ' + gone)
+  }
+  // 所有共享排版规则都必须在插件作用域内（卸载可逆）。
+  const typoRules = rules.filter((line) => line.includes(prefix))
+  assert.ok(typoRules.length >= 25, '共享排版规则数量异常: ' + typoRules.length)
+  for (const line of typoRules) assert.ok(line.startsWith(prefix), '共享排版规则越出作用域: ' + line.slice(0, 80))
+  // 容器 CJK typography
+  const container = rule('')
+  assert.ok(container, '缺少用户消息/预览共享容器规则')
+  assert.ok(container.includes('text-spacing-trim:trim-start') && container.includes('line-break:strict'), '共享容器未启用 CJK 排版')
+  // 字重 500：strong 与 h1–h6；用户侧既有标题字号层级保留
+  assert.ok(rule('strong').includes('font-weight:500'), 'strong 字重必须为 500')
+  const headings = rule(':is(h1,h2,h3,h4,h5,h6)')
+  assert.ok(headings.includes('font-weight:500'), '标题字重必须为 500')
+  assert.ok(headings.includes('margin:12px 0 6px'), '标题间距应沿用插件既有气泡约束')
+  for (const size of ['h1{font-size:1.3em}', 'h2{font-size:1.18em}', 'h3{font-size:1.08em}', ':is(h4,h5,h6){font-size:1em}']) {
+    assert.ok(rules.some((line) => line.startsWith(prefix + ' ' + size)), '标题字号层级缺失: ' + size)
+  }
+  // 链接：继承文字色、1.5px 实线下划线、offset 3px、字重 500
+  const link = rule('a')
+  for (const decl of ['color:inherit', 'font-weight:500', 'text-decoration-line:underline', 'text-decoration-style:solid', 'text-decoration-thickness:1.5px', 'text-underline-offset:3px']) {
+    assert.ok(link.includes(decl), '链接缺少 ' + decl)
+  }
+  assert.equal(css.includes('text-decoration-style:dotted'), false, '链接不应再使用点状下划线')
+  // 段落 12px；列表 padding-left 24px / li 4px / li 间距 4px；松散列表 12px；嵌套有序列表编号
+  assert.ok(rule('p').includes('margin:12px 0'), '段落间距必须为 12px')
+  assert.ok(rule(':is(ul,ol)').includes('padding-left:24px'), '列表 padding-left 必须为 24px')
+  assert.ok(rule('li').includes('padding-inline-start:4px'), 'li 缺少 padding-inline-start:4px')
+  assert.ok(rule('li:not(:first-child)').includes('margin-top:4px'), '紧凑列表项间距必须为 4px')
+  const loose = rule(':is(ul,ol):has(>li>p)>li:not(:first-child)')
+  assert.ok(loose && loose.includes('margin-top:12px'), '松散列表（li 含 p）项间间距必须为 12px')
+  assert.ok(rule('ol').includes('list-style-type:decimal'), '最外层有序列表应为 decimal')
+  assert.ok(rule('ol ol').includes('list-style-type:lower-alpha'), '第二层有序列表应为 lower-alpha')
+  assert.ok(rule('ol ol ol').includes('list-style-type:lower-roman'), '第三层有序列表应为 lower-roman')
+  assert.equal(css.includes('list-style-position:inside'), false, '不得使用 list-style-position:inside')
+  // 引用块：3px 圆头竖线（按半个行距内收覆盖文字高度）、padding-left 16px、主题变量带 fallback
+  const quote = rule('blockquote')
+  assert.ok(quote.includes('padding-left:16px'), '引用块 padding-left 必须为 16px')
+  assert.equal(quote.includes('border-left'), false, '引用块不应再使用旧 border-left')
+  const bar = rule('blockquote::before')
+  assert.ok(bar, '缺少引用块 ::before 竖线规则')
+  for (const decl of ['width:3px', 'border-radius:999px', 'top:calc((1lh - 1em)/2)', 'bottom:calc((1lh - 1em)/2)', 'background:var(--dsw-alias-markdown-quote-bar,var(--dsw-alias-border-l2))']) {
+    assert.ok(bar.includes(decl), '引用块竖线缺少 ' + decl)
+  }
+  // 行内代码：无边框、inline、box-decoration-break:clone、padding 2px 5px
+  const code = rule(':not(pre)>code')
+  for (const decl of ['display:inline', 'box-decoration-break:clone', 'padding:2px 5px', 'border:none', 'background:var(--dsw-alias-markdown-inline-code)']) {
+    assert.ok(code.includes(decl), '行内代码缺少 ' + decl)
+  }
+  // 图片 0.5px 细描边（与助手侧 --dsh-markdown-image-stroke 同源，旧主题回退 border-l2）
+  const img = rule('img')
+  assert.ok(img.includes('box-shadow:var(--dsh-markdown-image-stroke,0 0 0 .5px var(--dsw-alias-border-l2))'), '图片缺少 0.5px 描边')
+  // 首/末子元素归零规则保留（后代通配，伪元素 ::before 不受影响）
+  assert.ok(rule(':first-child').includes('margin-top:0'), '缺少首子元素 margin-top 归零')
+  assert.ok(rule(':last-child').includes('margin-bottom:0'), '缺少末子元素 margin-bottom 归零')
+  // 代码块复制按钮依赖的外边距与右侧 40px 留白语义不变
+  for (const kept of [
+    '[data-message-bubble] [data-dsh-md="user"] .dsh-md-copy-block>pre{margin-top:8px;margin-bottom:8px}',
+    '[data-message-bubble] [data-dsh-md="user"] .dsh-md-copy-block>pre{margin-right:40px;background:transparent}',
+    '.dsh-md-copy-block:first-child>pre{margin-top:0}',
+    '.dsh-md-copy-block:last-child>pre{margin-bottom:0}',
+  ]) {
+    assert.ok(css.includes(kept), '代码块复制留白规则被破坏: ' + kept)
+  }
+})
+
 /* ------------------------------------------------------------------ */
 /* 用户消息组件                                                        */
 /* ------------------------------------------------------------------ */

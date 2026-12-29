@@ -129,7 +129,8 @@ test('视觉证据：浅色/深色气泡截图', { skip: SKIP_REASON }, () => {
     execFileSync(CHROME, [
       ...chromeArgs(profile),
       '--virtual-time-budget=5000',
-      '--window-size=1100,1400',
+      // 0.4.1 排版样例（嵌套/松散列表、引用、图片等）加入后页面更高；窗口高度留出底部余量，避免截断。
+      '--window-size=1100,2300',
       '--screenshot=' + target,
       url,
     ], { encoding: 'utf8', timeout: 180000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
