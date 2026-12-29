@@ -67,6 +67,25 @@
   var TOOLBAR_GAP_PX = 6
   /** 量不到工具栏高度时的兜底高度（px，只有布局未完成时才会用到）。 */
   var TOOLBAR_FALLBACK_HEIGHT = 30
+
+  /**
+   * 工具栏「让位带」高度（整数 px）——Write 模式让位 padding 与 Preview 模式让位区
+   * 共用的唯一整数真源。
+   *
+   * Write：让位容器 padding-top = 原始 padding + band。
+   * Preview：让位 padding 保持 band；浮动头部 height = band - TOOLBAR_GAP_PX（=
+   * 工具栏整像素高度，border-box，含自身 1px 分隔线），头部底与 Write 工具栏底对齐；
+   * 剩余的 TOOLBAR_GAP_PX 是下方留白，之后才进入正文。
+   * 这样 Write/Preview 的让位区与 composer 卡片高度完全不变，顶部栏与分隔线也等高对齐。
+   *
+   * @param toolbarHeight - 实测工具栏高度（可为小数）；无效时退回兜底高度
+   * @returns 整数像素的让位带高度
+   */
+  function composerBandPx(toolbarHeight) {
+    var height = Number(toolbarHeight)
+    if (!isFinite(height) || height <= 0) height = TOOLBAR_FALLBACK_HEIGHT
+    return Math.round(height) + TOOLBAR_GAP_PX
+  }
   /** 9 个格式动作（顺序与验收判据一致：标题/粗体/斜体/行内代码/引用/链接/无序/有序/任务）。 */
   var TOOL_ACTIONS = ['heading', 'bold', 'italic', 'code', 'quote', 'link', 'unordered', 'ordered', 'task']
   /** 竖线分组：链接组之后是列表组（GitHub 同款）。 */
@@ -1644,11 +1663,16 @@
       return snapshot
     }
 
-    function applyEditorPadding(element, extraPx) {
+    function applyEditorPadding(element, bandPx) {
       var snapshot = readEditorPadding(element)
       if (snapshot === null) return false
+      // band 以整数像素写入并记进快照：Preview 让位区读回的是同一个整数真源，
+      // 不再用 computed padding 相减后再取整（避免 0.5px 边界的取整漂移）。
+      var band = Math.round(Number(bandPx))
+      if (!isFinite(band)) return false
       try {
-        element.style.setProperty('padding-top', (snapshot.baseTop + extraPx) + 'px')
+        element.style.setProperty('padding-top', (snapshot.baseTop + band) + 'px')
+        snapshot.bandPx = band
         return true
       } catch (error) {
         return false
@@ -1662,6 +1686,7 @@
       var style = element.style
       if (style === null || style === undefined) return false
       try {
+        snapshot.bandPx = 0
         if (snapshot.inlineValue === '') style.removeProperty('padding-top')
         else style.setProperty('padding-top', snapshot.inlineValue, snapshot.inlinePriority)
         return true
@@ -1690,7 +1715,15 @@
       var snapshot = editorPaddingSnapshots.get(element)
       if (snapshot === undefined) return 0
       var band = computed - snapshot.baseTop
-      return band > 0 ? band : 0
+      if (!(band > 0)) return 0
+      // 优先返回写入时记录的整数 band（Write 让位与 Preview 浮动头部共用的真源）；
+      // 只有当计算值仍与写入值吻合（差值 < 1px，外部未改写 padding）时才采用，
+      // 否则退回实际差值，避免读到过期记录。
+      var recorded = snapshot.bandPx
+      if (typeof recorded === 'number' && isFinite(recorded) && recorded > 0 && Math.abs(band - recorded) < 1) {
+        return recorded
+      }
+      return band
     }
 
     function measureElementHeight(node) {
@@ -2023,9 +2056,15 @@
               paddedRef.current = null
             }
             var node = rootRef.current
-            var toolbarHeight = node === null ? toolbarHeightRef.current : measureElementHeight(node)
-            if (node !== null) toolbarHeightRef.current = toolbarHeight
-            applyEditorPadding(flowStart, toolbarHeight + TOOLBAR_GAP_PX)
+            // Preview 模式下工具栏不渲染：真实 React 会把 ref 置 null，夹具里的旧节点虽仍被 ref
+            // 引用但已脱离文档。两种情况都不能再量（脱离文档的节点 rect 为 0，会掉到 30px
+            // 兜底值，让位带与 Write 时不一致）。改用上次在 Write 模式下实测并缓存的
+            // 工具栏高度，维持同一个整数让位带，卡片高度不随模式切换变化。
+            var nodeLaidOut = node !== null && node !== undefined
+              && (typeof node.isConnected !== 'boolean' || node.isConnected)
+            var toolbarHeight = nodeLaidOut ? measureElementHeight(node) : toolbarHeightRef.current
+            if (nodeLaidOut) toolbarHeightRef.current = toolbarHeight
+            applyEditorPadding(flowStart, composerBandPx(toolbarHeight))
             paddedRef.current = flowStart
             // 圆角贴合：让工具栏顶部两角与卡片圆角一致，避免卡片圆角外露出直角背景块。
             var radius = readCardCornerRadius(card)
@@ -2205,7 +2244,8 @@
          *
          *   top    = 正文盒（[data-composer-input]）的 top（没有附件时 = 滚动盒 top + 让位 padding）
          *   bottom = 编辑器滚动盒的 bottom（底部恰好在编辑器盒子上，不压发送按钮）
-         *   band   = 让位区高度（我们写在流式起点上的 padding-top），交给浮动头部使用
+         *   band   = 让位区高度（我们写在流式起点上的 padding-top = 工具栏高度 + 间距）
+         *   headHeight = 浮动头部高度 = band - TOOLBAR_GAP_PX = 工具栏整数高度，与 Write 工具栏等高
          *   stripTop = 让位区顶端相对面板的偏移（负数 → 面板上方）
          *
          * 正文盒可能比可视区高（长草稿可滚动），所以绝不拿正文底去撑面板底。
@@ -2234,10 +2274,13 @@
           if (bottom < top) bottom = top
           var height = Math.round(bottom - top)
           if (!(height > 0)) return null
+          var roundedBand = band > 0 ? Math.round(band) : 0
+          var headHeight = roundedBand > TOOLBAR_GAP_PX ? roundedBand - TOOLBAR_GAP_PX : 0
           return {
             top: Math.round(top),
             height: height,
-            band: band > 0 ? Math.round(band) : 0,
+            band: roundedBand,
+            headHeight: headHeight,
             stripTop: flowTop === null ? 0 : Math.round(flowTop - top),
             radius: readCardCornerRadius(host),
             editor: box.editor,
@@ -2281,7 +2324,9 @@
         var headStyle = floating
           ? {
             top: geometry.stripTop + 'px',
-            height: geometry.band + 'px',
+            // 浮头只占「工具栏」本身的高度；让位带里剩余的 TOOLBAR_GAP_PX 是下方留白，
+            // 与 Write 工具栏底部分隔线到正文的间距一致（附件时含附件条原有 base padding）。
+            height: geometry.headHeight + 'px',
             borderTopLeftRadius: geometry.radius === undefined ? '0px' : geometry.radius.topLeft,
             borderTopRightRadius: geometry.radius === undefined ? '0px' : geometry.radius.topRight,
           }
@@ -2752,6 +2797,7 @@
       TOOLBAR_ORDER: TOOLBAR_ORDER,
       TOOLBAR_GAP_PX: TOOLBAR_GAP_PX,
       TOOLBAR_FALLBACK_HEIGHT: TOOLBAR_FALLBACK_HEIGHT,
+      composerBandPx: composerBandPx,
       TOOL_ACTIONS: TOOL_ACTIONS,
       TOOL_SEPARATOR_AFTER: TOOL_SEPARATOR_AFTER,
       MODE_WRITE: MODE_WRITE,
@@ -2826,28 +2872,59 @@
   /* 样式（随 apply 注入，卸载时移除；全部以 html[data-dsh-md-session] 作用域） */
   /* ------------------------------------------------------------------ */
 
+  /* 用户消息与输入框 Preview 共用同一组 Markdown typography 选择器（对齐上游 0.4.1-alpha.1
+     MarkdownText）：两侧只差容器与气泡专属规则，排版规则全部下沉到 TYPO_SCOPE，避免镜像漂移。 */
+  var TYPO_SCOPE = 'html[' + ROOT_ATTR + '="on"] :is([data-dsh-md="user"],[data-dsh-md-preview])'
+
   var CSS = [
     /* ---- 用户气泡：markdown 容器覆盖气泡的 pre-wrap ---- */
     'html[' + ROOT_ATTR + '="on"] [data-message-bubble]{white-space:normal}',
     'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"]{white-space:normal;overflow-wrap:anywhere;min-width:0;max-width:100%;font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px));color:var(--dsw-alias-label-primary)}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] :first-child{margin-top:0}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] :last-child{margin-bottom:0}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] p{margin:6px 0}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] :is(h1,h2,h3,h4,h5,h6){margin:12px 0 6px;line-height:1.35;font-weight:600}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] h1{font-size:1.3em}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] h2{font-size:1.18em}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] h3{font-size:1.08em}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] :is(h4,h5,h6){font-size:1em}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] :is(ul,ol){margin:6px 0;padding-left:20px}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] li{margin:2px 0}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] li>p{margin:2px 0}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] a{color:var(--dsw-alias-link);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] hr{border:none;border-top:.5px solid var(--dsw-alias-border-l2);margin:12px 0}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] blockquote{margin:8px 0;padding-left:10px;border-left:2px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] img{max-width:100%;height:auto;border-radius:var(--dsw-radius-sm,4px)}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] :not(pre)>code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);background:var(--dsw-alias-markdown-inline-code);border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm,4px);padding:0 5px;font-size:.875em}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] pre{margin:8px 0;padding:10px 12px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-markdown-code-block);overflow-x:auto;max-width:100%}',
-    'html[' + ROOT_ATTR + '="on"] [data-message-bubble] [data-dsh-md="user"] pre code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:.875em;background:none;border:none;padding:0;white-space:pre}',
+    /* ---- 用户消息 / 输入框 Preview：对齐上游 0.4.1-alpha.1 MarkdownText typography ----
+       两侧共用同一组选择器（[data-dsh-md="user"] 与 [data-dsh-md-preview]），保证气泡与预览逐条一致；
+       全部限定在 html[data-dsh-md-session="on"] 作用域内，插件卸载时随注入样式一并移除。
+       块间距离（标题/列表/引用/代码块 margin）沿用插件既有气泡约束，仅同步上游排版属性本身。 ---- */
+    TYPO_SCOPE + '{text-spacing-trim:trim-start;line-break:strict}',
+    /* 首/末子元素外边距归零沿用原用户侧的后代通配口径：:first-child/:last-child 只匹配元素，
+       blockquote::before 是伪元素不受影响；blockquote 内部首尾段落也照常归零（同上游 p:first-child）。 */
+    TYPO_SCOPE + ' :first-child{margin-top:0}',
+    TYPO_SCOPE + ' :last-child{margin-bottom:0}',
+    TYPO_SCOPE + ' p{margin:12px 0}',
+    TYPO_SCOPE + ' strong{font-weight:500}',
+    TYPO_SCOPE + ' :is(h1,h2,h3,h4,h5,h6){margin:12px 0 6px;line-height:1.35;font-weight:500}',
+    TYPO_SCOPE + ' :is(h1,h2,h3,h4,h5,h6) strong{font-weight:inherit}',
+    TYPO_SCOPE + ' h1{font-size:1.3em}',
+    TYPO_SCOPE + ' h2{font-size:1.18em}',
+    TYPO_SCOPE + ' h3{font-size:1.08em}',
+    TYPO_SCOPE + ' :is(h4,h5,h6){font-size:1em}',
+    TYPO_SCOPE + ' :is(ul,ol){margin:6px 0;padding-left:24px}',
+    TYPO_SCOPE + ' li{padding-inline-start:4px}',
+    TYPO_SCOPE + ' li:not(:first-child){margin-top:4px}',
+    /* 松散列表：marked 不会在 ul/ol 上打 data-loose，这里用 :has(> li > p) 等价识别上游的松散列表语义。 */
+    TYPO_SCOPE + ' :is(ul,ol):has(>li>p)>li:not(:first-child){margin-top:12px}',
+    TYPO_SCOPE + ' ol{list-style-type:decimal}',
+    TYPO_SCOPE + ' ol ol{list-style-type:lower-alpha}',
+    TYPO_SCOPE + ' ol ol ol{list-style-type:lower-roman}',
+    /* 紧凑项内的嵌套列表：:first-child 形态覆盖下方首子元素 margin 归零，保持与兄弟项同样的 4px 间距。 */
+    TYPO_SCOPE + ' li>:is(ul,ol), ' + TYPO_SCOPE + ' li>:is(ul,ol):first-child{margin-top:4px}',
+    TYPO_SCOPE + ' li>p{margin:8px 0}',
+    TYPO_SCOPE + ' li::marker{color:var(--dsw-alias-label-secondary)}',
+    TYPO_SCOPE + ' a{color:inherit;font-weight:500;text-decoration-line:underline;text-decoration-style:solid;text-decoration-color:var(--dsw-alias-label-dimmed,var(--dsw-alias-label-tertiary));text-decoration-thickness:1.5px;text-underline-offset:3px}',
+    TYPO_SCOPE + ' hr{border:none;border-top:.5px solid var(--dsw-alias-border-l2);margin:12px 0}',
+    /* 引用块竖线画在 ::before（绝对定位于 padding 区，不占文档流）：上下按半个行距内收覆盖文字高度，圆头。
+       position:relative 只在 blockquote 自身；原 border-left 移除，避免出现双竖线。 */
+    TYPO_SCOPE + ' blockquote{position:relative;margin:8px 0;padding-left:16px;color:var(--dsw-alias-label-secondary)}',
+    TYPO_SCOPE + ' blockquote::before{content:\'\';position:absolute;top:calc((1lh - 1em)/2);bottom:calc((1lh - 1em)/2);left:0;width:3px;border-radius:999px;corner-shape:round;background:var(--dsw-alias-markdown-quote-bar,var(--dsw-alias-border-l2))}',
+    /* 图片描边与助手侧同源：宿主 --dsh-markdown-image-stroke 优先，旧主题回退 0.5px border-l2。 */
+    TYPO_SCOPE + ' img{max-width:100%;height:auto;border-radius:var(--dsw-radius-sm,4px);box-shadow:var(--dsh-markdown-image-stroke,0 0 0 .5px var(--dsw-alias-border-l2))}',
+    /* 行内代码：无边框、随正文换行（每行片段各自保留 padding/圆角）。 */
+    TYPO_SCOPE + ' :not(pre)>code{display:inline;box-sizing:border-box;box-decoration-break:clone;-webkit-box-decoration-break:clone;font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);background:var(--dsw-alias-markdown-inline-code);border:none;border-radius:var(--dsw-radius-sm,4px);padding:2px 5px;font-size:.875em}',
+    TYPO_SCOPE + ' pre{margin:8px 0;padding:10px 12px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-markdown-code-block);overflow-x:auto;max-width:100%}',
+    TYPO_SCOPE + ' pre code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:.875em;background:none;border:none;padding:0;white-space:pre}',
+    TYPO_SCOPE + ' details{border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md,8px);padding:2px 10px;margin:8px 0}',
+    TYPO_SCOPE + ' summary{cursor:pointer;font-weight:600}',
+    TYPO_SCOPE + ' kbd{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);border:.5px solid var(--dsw-alias-border-l2);border-bottom-width:2px;border-radius:var(--dsw-radius-sm,4px);padding:0 4px;font-size:.875em;background:var(--dsw-alias-markdown-inline-code)}',
+    TYPO_SCOPE + ' mark{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 28%,transparent);color:inherit;border-radius:2px;padding:0 2px}',
     /* ---- 代码块复制按钮（GitHub 观感：无语言栏/换行控件，仅 hover / 键盘聚焦时右上角一个复制图标） ----
        用户消息：.dsh-md-copy-block 只加 position:relative；24×24 图标按钮绝对定位在右上角，
        hover / :focus-visible 才显形；包裹层造成的 :first-child/:last-child 外边距语义在下方还原。
@@ -2952,28 +3029,7 @@
     /* 浮动头部（正常路径）：落在面板上方的让位区里，不占正文高度；附件在它下方、面板之外。 */
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-head][data-dsh-md-preview-head-floating]{position:absolute;left:0;right:0;z-index:3;box-sizing:border-box;padding:0 12px;overflow:visible;background:var(--dsw-specific-input-major);border-bottom:1px solid var(--dsw-alias-border-l1)}',
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-body]{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] > :first-child{margin-top:0}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] > :last-child{margin-bottom:0}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] p{margin:6px 0}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] :is(h1,h2,h3,h4,h5,h6){margin:12px 0 6px;line-height:1.35;font-weight:600}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] h1{font-size:1.3em}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] h2{font-size:1.18em}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] h3{font-size:1.08em}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] :is(h4,h5,h6){font-size:1em}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] :is(ul,ol){margin:6px 0;padding-left:20px}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] li{margin:2px 0}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] li>p{margin:2px 0}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] a{color:var(--dsw-alias-link);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] hr{border:none;border-top:.5px solid var(--dsw-alias-border-l2);margin:12px 0}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] blockquote{margin:8px 0;padding-left:10px;border-left:2px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] img{max-width:100%;height:auto;border-radius:var(--dsw-radius-sm,4px)}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] :not(pre)>code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);background:var(--dsw-alias-markdown-inline-code);border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm,4px);padding:0 5px;font-size:.875em}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] pre{margin:8px 0;padding:10px 12px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-markdown-code-block);overflow-x:auto;max-width:100%}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] pre code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:.875em;background:none;border:none;padding:0;white-space:pre}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] details{border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md,8px);padding:2px 10px;margin:8px 0}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] summary{cursor:pointer;font-weight:600}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] kbd{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);border:.5px solid var(--dsw-alias-border-l2);border-bottom-width:2px;border-radius:var(--dsw-radius-sm,4px);padding:0 4px;font-size:.875em;background:var(--dsw-alias-markdown-inline-code)}',
-    'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview] mark{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 28%,transparent);color:inherit;border-radius:2px;padding:0 2px}',
+    /* 预览侧的 Markdown typography 已全部由上方 TYPO_SCOPE 共享规则覆盖（与用户消息逐条一致）。 */
     'html[' + ROOT_ATTR + '="on"] [data-dsh-md-preview-empty]{color:var(--dsw-alias-label-tertiary);font-style:italic}',
     /* ---- 助手气泡：消息级外壳，锚在 AssistantMarkdown 根 div。
        ChatNodeSeat 行 div（[data-chat-flow-kind]）→ slot 锚 [data-slot="conversation.chat.node"]

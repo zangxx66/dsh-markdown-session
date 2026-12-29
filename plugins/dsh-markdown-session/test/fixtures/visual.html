@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <title>dsh-markdown-session 视觉 fixture</title>
 <style>
-  /* 近似复刻 DSH 主题变量（取自 ui-theme design-platform.css）；
-     视觉证据用于展示布局/气泡/表格/代码，不代表真机像素级一致。 */
+  /* 近似复刻 DSH 主题变量（取自 ui-theme 0.4.1-alpha.1 design-platform.css；
+     inline-code 浅/深 = neutral-150/neutral-700，quote-bar 浅/深 = neutral-bluish-300/700，
+     label-dimmed 浅/深 = neutral-bluish-200/750）；视觉证据用于展示布局/气泡/表格/代码，
+     不代表真机像素级一致。 */
   :root {
     --dsh-chat-content-width: 748px;
     --dsh-content-font-size: 14px;
@@ -20,7 +22,9 @@
     --dsw-alias-label-tertiary: rgb(129, 133, 140);
     --dsw-alias-link: rgb(65, 118, 230);
     --dsw-alias-markdown-code-block: rgb(249, 250, 251);
-    --dsw-alias-markdown-inline-code: rgb(250, 250, 250);
+    --dsw-alias-markdown-inline-code: rgb(237, 237, 237);
+    --dsw-alias-markdown-quote-bar: rgb(207, 211, 214);
+    --dsw-alias-label-dimmed: rgb(225, 229, 238);
     --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
     --dsw-alias-border-l2: rgba(0, 0, 0, 0.1);
     --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
@@ -35,7 +39,9 @@
     --dsw-alias-label-tertiary: rgb(173, 178, 184);
     --dsw-alias-link: rgb(122, 170, 255);
     --dsw-alias-markdown-code-block: rgb(27, 27, 28);
-    --dsw-alias-markdown-inline-code: rgb(41, 41, 41);
+    --dsw-alias-markdown-inline-code: rgb(60, 60, 61);
+    --dsw-alias-markdown-quote-bar: rgb(97, 102, 107);
+    --dsw-alias-label-dimmed: rgb(67, 69, 74);
     --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
     --dsw-alias-border-l2: rgba(255, 255, 255, 0.12);
     --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
@@ -78,9 +84,34 @@
   [data-slot] { display: contents; }
   .assist-root { display: flex; flex-direction: column; }
   .assist-body { display: flex; flex-direction: column; gap: 16px; --dsh-assistant-block-gap: 16px; }
-  /* 原生 markdown 根的近似（真实实现由 ui-primitives 自带 hash 类名样式）。 */
-  .markdown { overflow-wrap: anywhere; min-width: 0; color: var(--dsw-alias-label-primary); }
-  .markdown p { margin: 10px 0; }
+  /* 原生 markdown 根的近似（真实实现由 ui-primitives 自带 hash 类名样式）。
+     排版对齐 0.4.1-alpha.1 MarkdownText.module.css：strong/标题 500、链接继承文字色 + 1.5px 实线
+     下划线、段落 12px、列表 24px/4px/4px、松散列表 12px、嵌套有序列表 decimal→lower-alpha→lower-roman、
+     引用 3px 圆头竖线、行内代码无边框 + box-decoration-break:clone、图片 0.5px 描边。 */
+  .markdown { overflow-wrap: anywhere; min-width: 0; color: var(--dsw-alias-label-primary); text-spacing-trim: trim-start; line-break: strict; }
+  .markdown strong { font-weight: 500; }
+  .markdown h1, .markdown h2, .markdown h3 { margin: 32px 0 16px; font-weight: 500; }
+  .markdown h1 { font-size: 20px; line-height: 28px; }
+  .markdown h2 { font-size: 17px; line-height: 26px; }
+  .markdown h3 { font-size: 16px; line-height: 24px; }
+  .markdown :is(h4, h5, h6) { margin: 16px 0; font-size: 14px; line-height: 24px; font-weight: 500; }
+  .markdown p { margin: 12px 0; }
+  .markdown a { color: inherit; font-weight: 500; text-decoration-line: underline; text-decoration-style: solid; text-decoration-color: var(--dsw-alias-label-dimmed); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+  .markdown :is(ul, ol) { margin: 16px 0; padding-left: 24px; }
+  .markdown li { padding-inline-start: 4px; }
+  .markdown li:not(:first-child) { margin-top: 4px; }
+  /* 上游用 render.tsx 打的 [data-loose] 标记松散列表；夹具的 marked 输出没有该属性，
+     用 :has(> li > p) 等价识别（与插件用户侧/预览侧一致）。 */
+  .markdown :is(ul, ol):has(> li > p) > li:not(:first-child) { margin-top: 12px; }
+  .markdown ol ol { list-style-type: lower-alpha; }
+  .markdown ol ol ol { list-style-type: lower-roman; }
+  .markdown li > :is(ul, ol), .markdown li > :is(ul, ol):first-child { margin-top: 4px; }
+  .markdown li > p { margin: 8px 0; }
+  .markdown li::marker { color: var(--dsw-alias-label-secondary); }
+  .markdown blockquote { position: relative; margin: 16px 0 0; padding-left: 16px; color: var(--dsw-alias-label-secondary); }
+  .markdown blockquote::before { content: ''; position: absolute; top: calc((1lh - 1em) / 2); bottom: calc((1lh - 1em) / 2); left: 0; width: 3px; border-radius: 999px; background: var(--dsw-alias-markdown-quote-bar); }
+  .markdown :not(pre) > code { display: inline; box-sizing: border-box; box-decoration-break: clone; font-family: var(--ds-font-family-code); background: var(--dsw-alias-markdown-inline-code); border-radius: var(--dsw-radius-sm); padding: 2px 5px; font-size: .875em; }
+  .markdown img { display: block; max-width: 100%; height: auto; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); box-shadow: 0 0 0 .5px var(--dsw-alias-border-l2); }
   .markdown :first-child { margin-top: 0 !important; }
   .markdown :last-child { margin-bottom: 0 !important; }
   .markdown table { border-collapse: collapse; }
@@ -238,8 +269,28 @@
       '',
       '现在支持 **加粗**、*斜体*、~~删除线~~、`行内代码` 与 [链接](https://example.com)。',
       '',
-      '- 列表项一',
-      '- 列表项二',
+      '第二段：段落间距对齐 0.4.1，链接改为实线下划线。',
+      '',
+      '- 无序项一',
+      '  - 嵌套项 A',
+      '  - 嵌套项 B',
+      '- 无序项二',
+      '',
+      '1. 有序项一',
+      '    1. alpha 级',
+      '    2. beta 级',
+      '        1. roman 级',
+      '2. 有序项二',
+      '',
+      '松散列表：',
+      '',
+      '- 松散项一',
+      '',
+      '- 松散项二',
+      '',
+      '> 引用块：圆头竖线覆盖文字高度。',
+      '',
+      '![示例图](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAAAwCAIAAAAZy+Y5AAAAeElEQVR42u3aQQ0AIAwEwVrDFFprAFTwwAVNyiSr4OZ7keuocWECwAIswAIswAIswIAFWIAFWID1FHjMrcIAAwYMGDBgARZgARZgwIABAwYMGLAAC7AAAwYMGDBgwIDVC1helQIswAIswIBNAFiABViABViABfijLrNTmhsfCE8uAAAAAElFTkSuQmCC)',
       '',
       '```bash',
       'npm run check && npm test',
@@ -280,11 +331,32 @@
         '',
         wideTable,
         '',
-        '```javascript',
-        'const safe = DOMPurify.sanitize(html, ALLOWLIST)',
-        '```',
-      ].join('\n'),
-    })
+      '```javascript',
+      'const safe = DOMPurify.sanitize(html, ALLOWLIST)',
+      '```',
+      '',
+      '#### 0.4.1 排版样例',
+      '',
+      '段落含 **strong**、`行内代码` 与 [链接](https://example.com)。',
+      '',
+      '1. 一级有序',
+      '    1. 二级 alpha',
+      '        1. 三级 roman',
+      '2. 一级二',
+      '',
+      '- 无序项一',
+      '  - 嵌套无序',
+      '- 无序项二',
+      '',
+      '- 松散项一',
+      '',
+      '- 松散项二',
+      '',
+      '> 引用块：圆头竖线覆盖文字高度。',
+      '',
+      '![示例图](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAAAwCAIAAAAZy+Y5AAAAeElEQVR42u3aQQ0AIAwEwVrDFFprAFTwwAVNyiSr4OZ7keuocWECwAIswAIswAIswIAFWIAFWID1FHjMrcIAAwYMGDBgARZgARZgwIABAwYMGLAAC7AAAwYMGDBgwIDVC1helQIswAIswIBNAFiABViABViABfijLrNTmhsfCE8uAAAAAElFTkSuQmCC)',
+    ].join('\n'),
+  })
     // 复刻真机：上游把一段 raw HTML 拆成多个相邻文本节点，中间隔着 md 渲染的 <strong>。
     var splitParagraph = document.createElement('p')
     var pieces = [
