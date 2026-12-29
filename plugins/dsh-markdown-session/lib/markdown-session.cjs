@@ -67,6 +67,25 @@
   var TOOLBAR_GAP_PX = 6
   /** 量不到工具栏高度时的兜底高度（px，只有布局未完成时才会用到）。 */
   var TOOLBAR_FALLBACK_HEIGHT = 30
+
+  /**
+   * 工具栏「让位带」高度（整数 px）——Write 模式让位 padding 与 Preview 模式让位区
+   * 共用的唯一整数真源。
+   *
+   * Write：让位容器 padding-top = 原始 padding + band。
+   * Preview：让位 padding 保持 band；浮动头部 height = band - TOOLBAR_GAP_PX（=
+   * 工具栏整像素高度，border-box，含自身 1px 分隔线），头部底与 Write 工具栏底对齐；
+   * 剩余的 TOOLBAR_GAP_PX 是下方留白，之后才进入正文。
+   * 这样 Write/Preview 的让位区与 composer 卡片高度完全不变，顶部栏与分隔线也等高对齐。
+   *
+   * @param toolbarHeight - 实测工具栏高度（可为小数）；无效时退回兜底高度
+   * @returns 整数像素的让位带高度
+   */
+  function composerBandPx(toolbarHeight) {
+    var height = Number(toolbarHeight)
+    if (!isFinite(height) || height <= 0) height = TOOLBAR_FALLBACK_HEIGHT
+    return Math.round(height) + TOOLBAR_GAP_PX
+  }
   /** 9 个格式动作（顺序与验收判据一致：标题/粗体/斜体/行内代码/引用/链接/无序/有序/任务）。 */
   var TOOL_ACTIONS = ['heading', 'bold', 'italic', 'code', 'quote', 'link', 'unordered', 'ordered', 'task']
   /** 竖线分组：链接组之后是列表组（GitHub 同款）。 */
@@ -1644,11 +1663,16 @@
       return snapshot
     }
 
-    function applyEditorPadding(element, extraPx) {
+    function applyEditorPadding(element, bandPx) {
       var snapshot = readEditorPadding(element)
       if (snapshot === null) return false
+      // band 以整数像素写入并记进快照：Preview 让位区读回的是同一个整数真源，
+      // 不再用 computed padding 相减后再取整（避免 0.5px 边界的取整漂移）。
+      var band = Math.round(Number(bandPx))
+      if (!isFinite(band)) return false
       try {
-        element.style.setProperty('padding-top', (snapshot.baseTop + extraPx) + 'px')
+        element.style.setProperty('padding-top', (snapshot.baseTop + band) + 'px')
+        snapshot.bandPx = band
         return true
       } catch (error) {
         return false
@@ -1662,6 +1686,7 @@
       var style = element.style
       if (style === null || style === undefined) return false
       try {
+        snapshot.bandPx = 0
         if (snapshot.inlineValue === '') style.removeProperty('padding-top')
         else style.setProperty('padding-top', snapshot.inlineValue, snapshot.inlinePriority)
         return true
@@ -1690,7 +1715,15 @@
       var snapshot = editorPaddingSnapshots.get(element)
       if (snapshot === undefined) return 0
       var band = computed - snapshot.baseTop
-      return band > 0 ? band : 0
+      if (!(band > 0)) return 0
+      // 优先返回写入时记录的整数 band（Write 让位与 Preview 浮动头部共用的真源）；
+      // 只有当计算值仍与写入值吻合（差值 < 1px，外部未改写 padding）时才采用，
+      // 否则退回实际差值，避免读到过期记录。
+      var recorded = snapshot.bandPx
+      if (typeof recorded === 'number' && isFinite(recorded) && recorded > 0 && Math.abs(band - recorded) < 1) {
+        return recorded
+      }
+      return band
     }
 
     function measureElementHeight(node) {
@@ -2023,9 +2056,15 @@
               paddedRef.current = null
             }
             var node = rootRef.current
-            var toolbarHeight = node === null ? toolbarHeightRef.current : measureElementHeight(node)
-            if (node !== null) toolbarHeightRef.current = toolbarHeight
-            applyEditorPadding(flowStart, toolbarHeight + TOOLBAR_GAP_PX)
+            // Preview 模式下工具栏不渲染：真实 React 会把 ref 置 null，夹具里的旧节点虽仍被 ref
+            // 引用但已脱离文档。两种情况都不能再量（脱离文档的节点 rect 为 0，会掉到 30px
+            // 兜底值，让位带与 Write 时不一致）。改用上次在 Write 模式下实测并缓存的
+            // 工具栏高度，维持同一个整数让位带，卡片高度不随模式切换变化。
+            var nodeLaidOut = node !== null && node !== undefined
+              && (typeof node.isConnected !== 'boolean' || node.isConnected)
+            var toolbarHeight = nodeLaidOut ? measureElementHeight(node) : toolbarHeightRef.current
+            if (nodeLaidOut) toolbarHeightRef.current = toolbarHeight
+            applyEditorPadding(flowStart, composerBandPx(toolbarHeight))
             paddedRef.current = flowStart
             // 圆角贴合：让工具栏顶部两角与卡片圆角一致，避免卡片圆角外露出直角背景块。
             var radius = readCardCornerRadius(card)
@@ -2205,7 +2244,8 @@
          *
          *   top    = 正文盒（[data-composer-input]）的 top（没有附件时 = 滚动盒 top + 让位 padding）
          *   bottom = 编辑器滚动盒的 bottom（底部恰好在编辑器盒子上，不压发送按钮）
-         *   band   = 让位区高度（我们写在流式起点上的 padding-top），交给浮动头部使用
+         *   band   = 让位区高度（我们写在流式起点上的 padding-top = 工具栏高度 + 间距）
+         *   headHeight = 浮动头部高度 = band - TOOLBAR_GAP_PX = 工具栏整数高度，与 Write 工具栏等高
          *   stripTop = 让位区顶端相对面板的偏移（负数 → 面板上方）
          *
          * 正文盒可能比可视区高（长草稿可滚动），所以绝不拿正文底去撑面板底。
@@ -2234,10 +2274,13 @@
           if (bottom < top) bottom = top
           var height = Math.round(bottom - top)
           if (!(height > 0)) return null
+          var roundedBand = band > 0 ? Math.round(band) : 0
+          var headHeight = roundedBand > TOOLBAR_GAP_PX ? roundedBand - TOOLBAR_GAP_PX : 0
           return {
             top: Math.round(top),
             height: height,
-            band: band > 0 ? Math.round(band) : 0,
+            band: roundedBand,
+            headHeight: headHeight,
             stripTop: flowTop === null ? 0 : Math.round(flowTop - top),
             radius: readCardCornerRadius(host),
             editor: box.editor,
@@ -2281,7 +2324,9 @@
         var headStyle = floating
           ? {
             top: geometry.stripTop + 'px',
-            height: geometry.band + 'px',
+            // 浮头只占「工具栏」本身的高度；让位带里剩余的 TOOLBAR_GAP_PX 是下方留白，
+            // 与 Write 工具栏底部分隔线到正文的间距一致（附件时含附件条原有 base padding）。
+            height: geometry.headHeight + 'px',
             borderTopLeftRadius: geometry.radius === undefined ? '0px' : geometry.radius.topLeft,
             borderTopRightRadius: geometry.radius === undefined ? '0px' : geometry.radius.topRight,
           }
@@ -2752,6 +2797,7 @@
       TOOLBAR_ORDER: TOOLBAR_ORDER,
       TOOLBAR_GAP_PX: TOOLBAR_GAP_PX,
       TOOLBAR_FALLBACK_HEIGHT: TOOLBAR_FALLBACK_HEIGHT,
+      composerBandPx: composerBandPx,
       TOOL_ACTIONS: TOOL_ACTIONS,
       TOOL_SEPARATOR_AFTER: TOOL_SEPARATOR_AFTER,
       MODE_WRITE: MODE_WRITE,
