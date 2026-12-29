@@ -6,6 +6,7 @@ DSH Web GUI 的会话 Markdown 渲染插件（客户端增强，单包双半边�
 - **助手消息（接收侧）**：不接管 React 渲染树，保留原生 GFM / 表格 / KaTeX / Shiki；用 DOM 后处理把「显示为字面文本的白名单 HTML」替换成清洗后的真实元素（`<details>`、`<kbd>`、`<table>`…）。
 - **XSS 防护**：所有消息内容视为不可信。DOMPurify 强白名单（标签 + 属性 + URI 正则 + `afterSanitizeAttributes` 钩子），没有 sanitizer 时失败关闭。
 - **聊天气泡**：用户右对齐（沿用上游 `.userRow` 结构）、助手左对齐；气泡锚在消息根，**流式与历史中间 step 同样有气泡**（不依赖 settled 才有的属性）；浅/深色都使用 DSH 主题变量。
+- **排版对齐上游 0.4.1-alpha.1 MarkdownText**：用户消息与输入框 Preview 共用同一组 CSS 选择器（`[data-dsh-md="user"]` / `[data-dsh-md-preview]`）：`strong` 与 h1–h6 字重 500、链接继承文字色 + 1.5px 实线下划线（offset 3px、字重 500）、段落 12px、列表 padding-left 24px / li 4px / 紧凑项间距 4px / 松散列表（li 含 p）12px、嵌套有序列表 decimal → lower-alpha → lower-roman、引用 3px 圆头竖线（`--dsw-alias-markdown-quote-bar` 带 fallback）、行内代码无边框 + `box-decoration-break:clone` + padding 2px 5px、图片 0.5px 细描边、容器启用 `text-spacing-trim: trim-start` 与 `line-break: strict`。标题字号层级与块间距沿用插件既有气泡约束；助手消息仍自动继承上游原生排版。
 - **输入框 Markdown 格式工具栏 + Write / Preview**：composer 编辑器上方一行 GitHub 评论框同款格式工具栏（标题/粗体/斜体/行内代码/引用/链接/无序/有序/任务列表，内联 SVG + aria-label + tooltip），右侧是 Write / Preview 分段切换；点击按钮通过宿主 `inputActions.insertText` 在选区/光标处写入 Markdown（包裹、行前缀 toggle、标题循环），Preview 用**与消息渲染完全相同的管线**（marked GFM → DOMPurify 强白名单）把当前草稿渲染成只读预览。两个模式共用同一份草稿（切换往返逐字符不丢、不触发发送、不改草稿）。
 - **代码块复制按钮（GitHub 观感）**：只给围栏代码块——用户消息由插件在 `pre` 右上角注入 24×24 图标按钮；助手消息零 DOM 改动，只用作用域 CSS 隐藏上游语言标签与自动换行控件、把上游复制按钮改成 hover / `:focus-visible` 显形的图标（不出现第二个复制按钮）。行内代码没有任何复制入口。剪贴板 API 不可用时回退 `execCommand('copy')`。
 - **可逆卸载**：禁用插件后移除样式、根属性、MutationObserver，并把已替换的 HTML 还原成字面文本。

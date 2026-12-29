@@ -129,6 +129,8 @@ test('composer 格式工具栏视觉证据：工具栏浅/深色 + 插入后 + �
     { name: 'composer-preview-attachments.png', query: '?mode=preview&theme=light&attachments=1', theme: 'light-preview-attachments' },
     { name: 'composer-preview-dark.png', query: '?mode=preview&theme=dark', theme: 'dark' },
     { name: 'composer-preview-empty.png', query: '?mode=preview&theme=light&empty=1', theme: 'light' },
+    { name: 'composer-preview-typography-light.png', query: '?mode=preview&theme=light&typography=1', theme: 'light-typography' },
+    { name: 'composer-preview-typography-dark.png', query: '?mode=preview&theme=dark&typography=1', theme: 'dark-typography' },
   ]
   // 截图是提交进仓库的证据：默认只在缺图时生成，避免每次跑测试都改动被跟踪的二进制文件。
   // 需要刷新视觉证据时显式 DSH_PREVIEW_SHOTS=1 npm test。
