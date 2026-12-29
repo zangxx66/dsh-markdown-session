@@ -111,9 +111,17 @@ test('composer 格式工具栏真浏览器验收：结构 / 插入 / 包裹 / �
   assert.ok(summary.toolbarHeight > 0, '工具栏高度必须可测: ' + summary.toolbarHeight)
   assert.ok(summary.shortPreviewHeight > 0, '单行草稿的预览高度必须可测: ' + summary.shortPreviewHeight)
   assert.ok(summary.shortBodyHeight > 0, '单行草稿的正文高度必须可测: ' + summary.shortBodyHeight)
+  assert.ok(summary.previewHeadHeight > 0, 'Preview 浮动头部高度必须可测: ' + summary.previewHeadHeight)
+  assert.ok(
+    Math.abs(summary.previewHeadHeight - summary.toolbarHeight) <= 0.5,
+    'Preview 浮动头部必须与 Write 工具栏等高: head=' + summary.previewHeadHeight + ' toolbar=' + summary.toolbarHeight
+  )
+  assert.ok(summary.roundTripScenarios >= 6, 'Write↔Preview 几何一致场景必须实际跑过（单行/多行/长草稿/空预览/带附件）: ' + summary.roundTripScenarios)
   process.stdout.write('[composer-toolbar-e2e] checks=' + summary.total + ' theme=' + summary.theme + ' toolbarHeight=' + summary.toolbarHeight
+    + ' previewHeadHeight=' + summary.previewHeadHeight
     + ' shortPanel=' + summary.shortPreviewHeight + ' shortBody=' + summary.shortBodyHeight
-    + ' attachmentBand=' + summary.attachmentBand + ' attachmentPanelTop=' + summary.attachmentPanelTop + '\n')
+    + ' attachmentBand=' + summary.attachmentBand + ' attachmentPanelTop=' + summary.attachmentPanelTop
+    + ' roundTripScenarios=' + summary.roundTripScenarios + '\n')
 })
 
 test('composer 格式工具栏视觉证据：工具栏浅/深色 + 插入后 + 空态 + Preview 隐藏', { skip: SKIP_REASON }, () => {

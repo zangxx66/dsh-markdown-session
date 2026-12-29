@@ -84,7 +84,12 @@ function boot() {
         }
         applyAttribute(el, name, value)
       }
-      if (props.ref !== null && props.ref !== undefined && typeof props.ref === 'object') props.ref.current = el
+      if (props.ref !== null && props.ref !== undefined && typeof props.ref === 'object') {
+        // 记下本轮真正挂载到 DOM 的 ref：flush 结束后未再出现的 ref 要像真实 React
+        // 一样把 current 置 null（元素卸载 / 组件返回 null 时）。
+        current.renderedRefs.add(props.ref)
+        props.ref.current = el
+      }
       if (props.dangerouslySetInnerHTML !== null && props.dangerouslySetInnerHTML !== undefined) {
         el.innerHTML = props.dangerouslySetInnerHTML.__html
       } else if (props.children !== undefined) {
@@ -170,6 +175,8 @@ function boot() {
           subscriptions: [],
           effects: [],
           previousEffects: [],
+          renderedRefs: new Set(),
+          attachedRefs: new Set(),
           rendering: false,
           pending: false,
           active: true,
@@ -213,9 +220,16 @@ function boot() {
               hooks.pending = false
               hooks.cursor = 0
               hooks.effects = []
+              hooks.renderedRefs = new Set()
               current = hooks
               var tree = renderTree(component(props))
               var dom = toDom(tree)
+              // 真实 React 的 ref 生命周期：本轮没有再挂载的旧 ref → current 置 null。
+              // 例如 FormatToolbar 在 Preview 模式返回 null，rootRef.current 必须变成 null。
+              hooks.attachedRefs.forEach(function (ref) {
+                if (!hooks.renderedRefs.has(ref)) ref.current = null
+              })
+              hooks.attachedRefs = hooks.renderedRefs
               while (container.firstChild !== null) container.removeChild(container.firstChild)
               if (dom !== null) container.appendChild(dom)
               runEffects()
@@ -233,6 +247,8 @@ function boot() {
           flush: hooks.flush,
           unmount: function () {
             hooks.active = false
+            hooks.attachedRefs.forEach(function (ref) { ref.current = null })
+            hooks.attachedRefs = new Set()
             for (var index = 0; index < hooks.previousEffects.length; index++) {
               var entry = hooks.previousEffects[index]
               if (typeof entry.cleanup === 'function') entry.cleanup()
@@ -548,6 +564,8 @@ function boot() {
     shortBodyHeight: null,
     attachmentBand: null,
     attachmentPanelTop: null,
+    previewHeadHeight: null,
+    roundTripScenarios: 0,
   }
   var output = document.getElementById('e2e-results')
 
@@ -577,7 +595,11 @@ function boot() {
 
   function expectedPadding() {
     var toolbar = toolbarNode()
-    var height = toolbar === null ? 30 : Math.round(toolbar.getBoundingClientRect().height)
+    // Preview 模式下工具栏不渲染（toolbarNode() === null），但让位带必须与 Write 时
+    // 实测的工具栏高度保持一致：用最近一次 Write 实测记录，而不是退回 30px 兜底值。
+    var height = toolbar !== null
+      ? Math.round(toolbar.getBoundingClientRect().height)
+      : (observed.toolbarHeight !== null ? observed.toolbarHeight : 30)
     return (height + 6) + 'px'
   }
 
@@ -834,6 +856,7 @@ function boot() {
     flushAll()
     composerInput.focus()
     assert(toolbarNode() !== null, '前置：Write 模式工具栏可见')
+    var writeToolbarRect = toolbarNode().getBoundingClientRect()
     var writeButton = modeButton('toolbar', 'preview')
     writeButton.click()
     flushAll()
@@ -852,12 +875,17 @@ function boot() {
     var sendRect = sendButton.getBoundingClientRect()
     var headNode = node.querySelector('[data-dsh-md-preview-head]')
     var headRect = headNode.getBoundingClientRect()
+    observed.previewHeadHeight = headRect.height
     assert(Math.abs(previewRect.top - inputRect.top) <= 1.5, '预览顶部必须与正文顶部对齐（附件可见、只盖正文）')
     assert(Math.abs(previewRect.bottom - editorRect.bottom) <= 1.5, '预览底部必须与编辑器盒子底部对齐（不压发送按钮）')
     assertEqual(rectsOverlap(previewRect, sendRect), false, '预览不得压住发送按钮')
     // 头部切换行在面板上方的让位区里：不占正文高度
     assert(headNode.getAttribute('data-dsh-md-preview-head-floating') === '1', '头部必须浮动到让位区')
-    assert(Math.abs(headRect.bottom - previewRect.top) <= 1.5, '浮动头部底部必须紧贴面板顶部')
+    // 浮头与 Write 工具栏等高、顶/底边对齐（底部分隔线落在同一位置）；下方仍留 gap 再进正文。
+    assert(Math.abs(headRect.height - writeToolbarRect.height) <= 1.5, '浮动头部必须与 Write 工具栏等高: ' + headRect.height + ' vs ' + writeToolbarRect.height)
+    assert(Math.abs(headRect.top - writeToolbarRect.top) <= 1.5, '浮动头部顶边必须与 Write 工具栏顶边对齐')
+    assert(Math.abs(headRect.bottom - writeToolbarRect.bottom) <= 1.5, '浮动头部底边（分隔线）必须与 Write 工具栏底边对齐: ' + headRect.bottom + ' vs ' + writeToolbarRect.bottom)
+    assert(Math.abs((previewRect.top - headRect.bottom) - (inputRect.top - writeToolbarRect.bottom)) <= 1.5, '浮头下方留白必须与 Write 工具栏下方一致')
     assert(Math.abs(headRect.top - editorRect.top) <= 1.5, '浮动头部必须落在让位区（编辑器盒子顶部）')
     assert(headRect.height <= Math.abs(inputRect.top - editorRect.top) + 1.5, '头部高度不得大于让位区')
 
@@ -1111,6 +1139,198 @@ function boot() {
     flushAll()
   })
 
+  /* ---- g-007：Write ↔ Preview 真实浏览器几何一致性回归 ----
+     同一草稿下 Write→Preview→Write 往返：
+       · 卡片 top/height 不变（≤0.5px）；
+       · Preview 浮动头部高度 = Write 工具栏高度 + TOOLBAR_GAP_PX = 让位带整数真源；
+       · Preview 正文可视区起点/底部边界与 Write 编辑器可视区一致；
+       · 预览正文至少一行高，切换行 / 附件 / 正文互不重叠，发送按钮始终可点；
+       · 切回 Write 草稿原样保留。 */
+  check('Write ↔ Preview 几何一致：单行 / 多行 / 长草稿（可滚动）/ 空预览 / 带附件 往返后卡片 top/height 不跳动', function () {
+    function near(actual, expected, tolerance, message) {
+      if (!(Math.abs(actual - expected) <= tolerance)) {
+        throw new Error(message + ': expected ' + expected + '±' + tolerance + ', got ' + actual)
+      }
+    }
+
+    function ensureWrite() {
+      if (toolbarNode() === null) {
+        var back = modeButton('panel', 'write')
+        assert(back !== null, '前置：缺少切回 Write 的入口')
+        back.click()
+        flushAll()
+      }
+    }
+
+    function readState() {
+      var cardRect = card.getBoundingClientRect()
+      var scrollRect = editor.getBoundingClientRect()
+      var inputRect = composerInput.getBoundingClientRect()
+      var toolbar = toolbarNode()
+      var toolbarRect = toolbar === null ? null : toolbar.getBoundingClientRect()
+      var preview = previewNode()
+      var head = preview === null ? null : preview.querySelector('[data-dsh-md-preview-head]')
+      var body = preview === null ? null : preview.querySelector('[data-dsh-md-preview-body]')
+      var empty = preview === null ? null : preview.querySelector('[data-dsh-md-preview-empty]')
+      return {
+        cardTop: cardRect.top,
+        cardHeight: cardRect.height,
+        scrollTop: scrollRect.top,
+        scrollBottom: scrollRect.bottom,
+        inputTop: inputRect.top,
+        toolbarHeight: toolbarRect === null ? null : toolbarRect.height,
+        toolbarTop: toolbarRect === null ? null : toolbarRect.top,
+        toolbarBottom: toolbarRect === null ? null : toolbarRect.bottom,
+        flowPaddingTop: parseFloat(window.getComputedStyle(attachmentsRail.hidden ? editor : attachmentsRail).paddingTop),
+        previewRect: preview === null ? null : preview.getBoundingClientRect(),
+        headRect: head === null ? null : head.getBoundingClientRect(),
+        bodyRect: body === null ? null : body.getBoundingClientRect(),
+        bodyScrollHeight: body === null ? null : body.scrollHeight,
+        bodyClientHeight: body === null ? null : body.clientHeight,
+        emptyRect: empty === null ? null : empty.getBoundingClientRect(),
+        railRect: attachmentsRail.hidden ? null : attachmentsRail.getBoundingClientRect(),
+        itemRect: attachmentsRail.hidden ? null : document.getElementById('attachment-item').getBoundingClientRect(),
+        sendRect: sendButton.getBoundingClientRect(),
+        draft: channel.draft,
+        draftText: composerInput.textContent,
+      }
+    }
+
+    function assertSendClickable(label, state) {
+      assertEqual(sendButton.disabled, false, label + ': 发送按钮必须可点（disabled=false）')
+      var hit = document.elementFromPoint(
+        state.sendRect.left + state.sendRect.width / 2,
+        state.sendRect.top + state.sendRect.height / 2
+      )
+      assert(
+        hit === sendButton || (hit !== null && sendButton.contains(hit)),
+        label + ': 发送按钮中心必须不被遮挡，实际命中 ' + (hit === null ? 'null' : (hit.getAttribute && hit.getAttribute('data-dsh-md')) || hit.tagName)
+      )
+      if (state.previewRect !== null) {
+        assertEqual(rectsOverlap(state.sendRect, state.previewRect), false, label + ': 预览不得压住发送按钮')
+      }
+    }
+
+    function assertScenario(label, options) {
+      ensureWrite()
+      attachmentsRail.hidden = !options.attachments
+      syncDraft(options.draft)
+      flushAll()
+      // 附件出现/隐藏会改变布局：切一次 Preview 再回来，让让位重新按实测测量（等价于真实 ResizeObserver 回调）。
+      if (options.attachments) {
+        modeButton('toolbar', 'preview').click()
+        flushAll()
+        modeButton('panel', 'write').click()
+        flushAll()
+      }
+      var write = readState()
+      assert(write.toolbarHeight !== null, label + ': Write 模式必须有工具栏')
+      assertSendClickable(label + '/write', write)
+
+      modeButton('toolbar', 'preview').click()
+      flushAll()
+      var preview = readState()
+      assert(preview.previewRect !== null, label + ': Preview 模式必须渲染预览面板')
+      assertEqual(preview.toolbarHeight, null, label + ': Preview 模式工具栏必须隐藏')
+
+      // ① 往返前后卡片 top/height 一致（差 ≤0.5px，无可观察跳动）
+      near(preview.cardTop, write.cardTop, 0.5, label + ': Preview 卡片 top 不得跳动')
+      near(preview.cardHeight, write.cardHeight, 0.5, label + ': Preview 卡片 height 不得跳动')
+      // ② 浮头与 Write 工具栏等高、底部分隔线对齐；Preview 期间让位 padding 不变
+      near(preview.headRect.height, write.toolbarHeight, 0.5, label + ': 浮动头部高度必须等于 Write 工具栏高度')
+      near(preview.headRect.top, write.toolbarTop, 0.5, label + ': 浮动头部顶边必须与 Write 工具栏顶边对齐')
+      near(preview.headRect.bottom, write.toolbarBottom, 0.5, label + ': 浮动头部底边（分隔线）必须与 Write 工具栏底边对齐')
+      near(preview.flowPaddingTop, write.flowPaddingTop, 0.5, label + ': Preview 期间让位 padding 必须保持不变')
+      // ③ 预览正文可视区与 Write 编辑器可视区一致
+      near(preview.previewRect.top, preview.inputTop, 0.5, label + ': 面板顶必须对齐正文盒顶')
+      near(preview.previewRect.top, write.inputTop, 0.5, label + ': Preview 正文起点必须与 Write 正文起点一致')
+      near(preview.previewRect.bottom, write.scrollBottom, 0.5, label + ': 面板底必须对齐滚动盒底')
+      // ④ 切换行落在让位区里，不占正文高度
+      near(
+        preview.headRect.top,
+        options.attachments ? preview.railRect.top : preview.scrollTop,
+        0.5,
+        label + ': 切换行顶必须落在让位区顶'
+      )
+      // 浮头下方留白与 Write 工具栏下方一致（无附件 = TOOLBAR_GAP_PX，有附件含附件条 base padding）
+      near(
+        preview.previewRect.top - preview.headRect.bottom,
+        write.inputTop - write.toolbarBottom,
+        0.5,
+        label + ': 浮头下方留白必须与 Write 工具栏下方一致'
+      )
+      assert(preview.headRect.bottom <= preview.previewRect.top + 0.5, label + ': 切换行必须在正文上方，不占正文高度')
+      // ⑤ 预览正文至少保留一行高度（空态用空态提示行）
+      var visibleBodyHeight = preview.bodyRect !== null ? preview.bodyRect.height : (preview.emptyRect === null ? 0 : preview.emptyRect.height)
+      assert(visibleBodyHeight >= 20, label + ': 预览正文可视区至少保留一行高度: ' + visibleBodyHeight)
+      // ⑥ 切换行 / 预览正文 / 附件 / 发送按钮互不重叠
+      if (preview.bodyRect !== null) {
+        assert(preview.bodyRect.top >= preview.previewRect.top - 0.5, label + ': 预览正文不得越出面板顶')
+        assert(preview.bodyRect.bottom <= preview.previewRect.bottom + 0.5, label + ': 预览正文不得越出面板底')
+        assertEqual(rectsOverlap(preview.headRect, preview.bodyRect), false, label + ': 切换行不得与预览正文重叠')
+      }
+      assertEqual(rectsOverlap(preview.headRect, preview.previewRect), false, label + ': 切换行不得压进正文面板（应落在让位区）')
+      if (options.attachments) {
+        assert(preview.railRect !== null && preview.itemRect !== null, label + ': 附件条必须可见')
+        assert(preview.headRect.bottom <= preview.itemRect.top + 0.5, label + ': 切换行不得遮挡附件项: ' + preview.headRect.bottom + ' vs ' + preview.itemRect.top)
+        assert(preview.previewRect.top >= preview.itemRect.bottom - 0.5, label + ': 预览面板不得盖住附件项: ' + preview.previewRect.top + ' vs ' + preview.itemRect.bottom)
+        assertEqual(rectsOverlap(preview.previewRect, preview.railRect), false, label + ': 预览面板不得与附件条重叠')
+      } else {
+        assertEqual(preview.railRect, null, label + ': 本场景不应显示附件条')
+      }
+      if (options.expectScroll) {
+        assert(preview.bodyRect !== null, label + ': 长草稿必须有预览正文')
+        assert(
+          preview.bodyScrollHeight > preview.bodyClientHeight + 1,
+          label + ': 长草稿预览正文必须可滚动: scrollHeight=' + preview.bodyScrollHeight + ' clientHeight=' + preview.bodyClientHeight
+        )
+      }
+      assertSendClickable(label + '/preview', preview)
+
+      // 切回 Write：几何恢复、草稿原样保留
+      var back = modeButton('panel', 'write')
+      assert(back !== null, label + ': 缺少切回 Write 入口')
+      back.click()
+      flushAll()
+      var after = readState()
+      assertEqual(after.previewRect, null, label + ': 切回 Write 预览面板必须消失')
+      assert(after.toolbarHeight !== null, label + ': 切回 Write 必须恢复工具栏')
+      near(after.cardTop, write.cardTop, 0.5, label + ': 往返后卡片 top 必须回到原值')
+      near(after.cardHeight, write.cardHeight, 0.5, label + ': 往返后卡片 height 必须回到原值')
+      near(after.flowPaddingTop, write.flowPaddingTop, 0.5, label + ': 往返后让位 padding 必须回到原值')
+      assertEqual(after.draft, options.draft, label + ': 切回 Write 草稿必须原样保留')
+      assertEqual(after.draftText, options.draft, label + ': 切回 Write 编辑区文本必须原样保留')
+      assertSendClickable(label + '/write-after', after)
+      observed.roundTripScenarios += 1
+    }
+
+    var longLines = []
+    for (var lineIndex = 1; lineIndex <= 40; lineIndex++) {
+      longLines.push('第 ' + lineIndex + ' 行：**加粗** 与 `行内码` 的 Markdown 草稿内容')
+    }
+    var longDraft = longLines.join('\n')
+
+    assertScenario('无附件单行', { draft: '一行**粗体**草稿', attachments: false })
+    assertScenario('无附件多行', {
+      draft: ['第一行草稿', '', '第二行 **粗体**', '', '- 列表项一', '- 列表项二'].join('\n'),
+      attachments: false,
+    })
+    assertScenario('无附件长草稿（可滚动）', { draft: longDraft, attachments: false, expectScroll: true })
+    assertScenario('空预览', { draft: '', attachments: false })
+    assertScenario('带附件单行', { draft: '一行**粗体**草稿', attachments: true })
+    assertScenario('带附件长草稿（可滚动）', { draft: longDraft, attachments: true, expectScroll: true })
+
+    // 恢复状态：隐藏附件、回到 Write 长草稿，保持后续用例的前置条件与其既有假设一致
+    ensureWrite()
+    attachmentsRail.hidden = true
+    syncDraft(SAMPLE)
+    flushAll()
+    modeButton('toolbar', 'preview').click()
+    flushAll()
+    modeButton('panel', 'write').click()
+    flushAll()
+  })
+
   check('预览面板只挂在 overlay 槽里（不外泄、不动 React 之外的结构）', function () {
     syncDraft('## 标题')
     flushAll()
@@ -1167,6 +1387,8 @@ function boot() {
     shortBodyHeight: observed.shortBodyHeight,
     attachmentBand: observed.attachmentBand,
     attachmentPanelTop: observed.attachmentPanelTop,
+    previewHeadHeight: observed.previewHeadHeight,
+    roundTripScenarios: observed.roundTripScenarios,
   })
   output.removeAttribute('hidden')
 }

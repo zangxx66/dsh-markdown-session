@@ -934,6 +934,10 @@ test('格式工具栏：点 Preview → 工具栏隐藏、面板头部保留切�
   assert.equal(toolbar.view.tree, null, 'Preview 模式下工具栏必须隐藏（零 DOM）')
   assert.equal(editor.style.getPropertyValue('padding-top'), (harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX) + 'px', 'Preview 模式下必须保留让位 padding（承载切换行，正文才有一行高度）')
   assert.ok(findElement(panel.tree, (node) => node.props !== undefined && node.props['data-dsh-md-preview'] !== undefined), 'Preview 模式必须渲染预览面板')
+  const previewHead = findElement(panel.tree, (node) => node.props !== undefined && node.props['data-dsh-md-preview-head'] !== undefined)
+  assert.ok(previewHead, 'Preview 模式必须渲染切换行头部')
+  assert.equal(previewHead.props.style.height, harness.session.TOOLBAR_FALLBACK_HEIGHT + 'px', '浮动头部必须与 Write 工具栏等高（不含下方 6px 间距）')
+  assert.equal(previewHead.props.style.top, '-' + (harness.session.TOOLBAR_FALLBACK_HEIGHT + harness.session.TOOLBAR_GAP_PX) + 'px', '浮动头部顶边落在让位区顶')
 
   const panelTabs = modeButtons(panel.tree)
   assert.equal(panelTabs.length, 2, '预览面板头部必须保留 Write/Preview 切换（否则回不到 Write）')
@@ -970,7 +974,7 @@ test('预览面板（单行草稿）：只盖正文区，切换行在让位区�
   assert.ok(header, '缺少切换行头部')
   assert.equal(header.props['data-dsh-md-preview-head-floating'], '1', '有让位区时头部必须浮动')
   assert.equal(header.props.style.top, '-' + band + 'px', '浮动头部必须落在面板上方的让位区里')
-  assert.equal(header.props.style.height, band + 'px', '浮动头部高度 = 让位区高度')
+  assert.equal(header.props.style.height, harness.session.TOOLBAR_FALLBACK_HEIGHT + 'px', '浮动头部高度 = Write 工具栏高度（= band - TOOLBAR_GAP_PX，间距留给下方）')
   const lineHeight = 22
   assert.ok(parseFloat(root.props.style.height) >= lineHeight, '单行草稿时面板至少保留一行正文: ' + root.props.style.height)
   const panelBottom = parseFloat(root.props.style.top) + parseFloat(root.props.style.height)
@@ -1051,7 +1055,7 @@ test('附件占位：Preview 面板只盖正文、附件可见、切换行在顶
   const header = findElement(root, (node) => node.props !== undefined && node.props['data-dsh-md-preview-head'] !== undefined)
   assert.equal(header.props['data-dsh-md-preview-head-floating'], '1')
   assert.equal(header.props.style.top, '-' + (64 + band) + 'px', '切换行回到卡片顶部让位区（附件上方）')
-  assert.equal(header.props.style.height, band + 'px')
+  assert.equal(header.props.style.height, harness.session.TOOLBAR_FALLBACK_HEIGHT + 'px', '浮动头部高度 = Write 工具栏高度（不含下方间距）')
   assert.ok(parseFloat(root.props.style.top) >= rail.getBoundingClientRect().top - 100 + 64 + band - 1, '面板不得盖住附件'
   )
 })
